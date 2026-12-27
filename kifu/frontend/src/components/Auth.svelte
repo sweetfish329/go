@@ -8,7 +8,8 @@
   let providers = $state<Record<string, boolean>>({
     google: false,
     line: false,
-    meta: false
+    meta: false,
+    discord: false
   });
 
   // SGF and Board states
@@ -376,7 +377,7 @@
               <p class="text-muted" style="margin-top: 12px; font-size: 0.78rem; font-family: 'JetBrains Mono', monospace;">CONNECTING...</p>
             </div>
           {:else}
-            {#if !providers.google && !providers.line && !providers.meta}
+            {#if !providers.google && !providers.line && !providers.meta && !providers.discord}
               <div class="center-align" style="margin-top: 15px; border: 2px solid var(--wc-border-solid, var(--wc-text)); padding: 24px 16px; background: var(--wc-surface-alt); box-shadow: 4px 4px 0px var(--wc-shadow-solid, var(--wc-text));">
                 <i class="material-icons" aria-hidden="true" style="font-size: 2.2rem; color: var(--wc-accent); margin-bottom: 8px; display: block;">info_outline</i>
                 <p class="font-outfit" style="margin: 0; font-weight: 700; font-size: 0.95rem; color: var(--wc-text);">ソーシャルログインは現在無効化されています</p>
@@ -407,6 +408,15 @@
                   <button class="social-btn meta-btn em-pulse-button" onclick={() => handleOAuth('meta')} style="border-radius: 0px !important; box-shadow: 3px 3px 0px var(--wc-shadow-solid, var(--wc-text)) !important; border: 1.5px solid var(--wc-border-solid, var(--wc-text)) !important; background: var(--wc-surface) !important; transition: all 0.2s ease; animation-delay: -2s;">
                     <i class="material-icons social-btn-icon" aria-hidden="true" style="border: 1.5px solid var(--wc-border-solid, var(--wc-text)); border-radius: 0; padding: 4px; font-size: 1.1rem; width: 28px; height: 28px; display: flex; align-items: center; justify-content: center; background: var(--wc-surface-alt); color: var(--wc-text);">facebook</i>
                     <span style="font-weight: 700; font-size: 0.85rem; font-family: 'DM Sans', sans-serif; color: var(--wc-text);">Continue with Meta</span>
+                    <span class="social-btn-arrow" style="font-family: 'JetBrains Mono', monospace; font-weight: bold; color: var(--wc-text);">→</span>
+                  </button>
+                {/if}
+
+                <!-- Discord -->
+                {#if providers.discord}
+                  <button class="social-btn discord-btn em-pulse-button" onclick={() => handleOAuth('discord')} style="border-radius: 0px !important; box-shadow: 3px 3px 0px var(--wc-shadow-solid, var(--wc-text)) !important; border: 1.5px solid var(--wc-border-solid, var(--wc-text)) !important; background: var(--wc-surface) !important; transition: all 0.2s ease; animation-delay: -3s;">
+                    <i class="material-icons social-btn-icon" aria-hidden="true" style="border: 1.5px solid var(--wc-border-solid, var(--wc-text)); border-radius: 0; padding: 4px; font-size: 1.1rem; width: 28px; height: 28px; display: flex; align-items: center; justify-content: center; background: var(--wc-surface-alt); color: var(--wc-text);">forum</i>
+                    <span style="font-weight: 700; font-size: 0.85rem; font-family: 'DM Sans', sans-serif; color: var(--wc-text);">Continue with Discord</span>
                     <span class="social-btn-arrow" style="font-family: 'JetBrains Mono', monospace; font-weight: bold; color: var(--wc-text);">→</span>
                   </button>
                 {/if}
@@ -534,7 +544,7 @@
       対局の保存・検討を始める
     </p>
     
-    {#if !providers.google && !providers.line && !providers.meta}
+    {#if !providers.google && !providers.line && !providers.meta && !providers.discord}
       <p style="font-size: 0.8rem; color: var(--wc-text-muted);">ログインは現在無効化されています</p>
     {:else}
       <div class="bottom-login-row" style="display: flex; justify-content: center; gap: 16px; flex-wrap: wrap; max-width: 500px; margin: 0 auto;">
@@ -551,6 +561,11 @@
         {#if providers.meta}
           <button type="button" class="social-btn meta-btn font-sans" onclick={() => handleOAuth('meta')} style="width: 160px; justify-content: center; padding: 10px 16px; font-size: 0.82rem; border-radius: 0; box-shadow: 2.5px 2.5px 0px var(--wc-shadow-solid, var(--wc-text)) !important; border: 1.5px solid var(--wc-border-solid, var(--wc-text)) !important; background: var(--wc-surface) !important; color: var(--wc-text) !important;">
             <span>Metaでログイン</span>
+          </button>
+        {/if}
+        {#if providers.discord}
+          <button type="button" class="social-btn discord-btn font-sans" onclick={() => handleOAuth('discord')} style="width: 160px; justify-content: center; padding: 10px 16px; font-size: 0.82rem; border-radius: 0; box-shadow: 2.5px 2.5px 0px var(--wc-shadow-solid, var(--wc-text)) !important; border: 1.5px solid var(--wc-border-solid, var(--wc-text)) !important; background: var(--wc-surface) !important; color: var(--wc-text) !important;">
+            <span>Discordでログイン</span>
           </button>
         {/if}
       </div>

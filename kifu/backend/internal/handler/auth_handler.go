@@ -154,9 +154,10 @@ func (h *AuthHandler) GetEnabledProviders(w http.ResponseWriter, r *http.Request
 	}
 
 	statuses := map[string]bool{
-		"google": false,
-		"line":   false,
-		"meta":   false,
+		"google":  false,
+		"line":    false,
+		"meta":    false,
+		"discord": false,
 	}
 
 	for _, s := range settings {
@@ -311,6 +312,8 @@ func (h *AuthHandler) OAuth2Callback(w http.ResponseWriter, r *http.Request) {
 		UserId      string `json:"userId"`
 		Name        string `json:"name"`
 		DisplayName string `json:"displayName"`
+		Username    string `json:"username"`
+		GlobalName  string `json:"global_name"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&profile); err != nil {
 		respondWithError(w, http.StatusInternalServerError, "Failed to decode user profile: "+err.Error())
@@ -333,6 +336,12 @@ func (h *AuthHandler) OAuth2Callback(w http.ResponseWriter, r *http.Request) {
 	case "meta":
 		providerUserID = profile.ID
 		defaultUsername = profile.Name
+	case "discord":
+		providerUserID = profile.ID
+		defaultUsername = profile.GlobalName
+		if defaultUsername == "" {
+			defaultUsername = profile.Username
+		}
 	}
 
 	if providerUserID == "" {
@@ -423,6 +432,12 @@ func (h *AuthHandler) getOAuthConfig(provider string, setting *model.OAuthSettin
 			TokenURL: "https://graph.facebook.com/v12.0/oauth/access_token",
 		}
 		scopes = []string{"public_profile"}
+	case "discord":
+		endpoint = oauth2.Endpoint{
+			AuthURL:  "https://discord.com/oauth2/authorize",
+			TokenURL: "https://discord.com/api/oauth2/token",
+		}
+		scopes = []string{"identify"}
 	default:
 		return nil
 	}
@@ -473,6 +488,8 @@ func getUserInfoURL(provider string) string {
 		return "https://api.line.me/v2/profile"
 	case "meta":
 		return "https://graph.facebook.com/me?fields=id,name"
+	case "discord":
+		return "https://discord.com/api/users/@me"
 	default:
 		return ""
 	}

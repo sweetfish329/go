@@ -14,7 +14,8 @@
   let settings = $state<Record<string, OAuthSetting>>({
     google: { provider: 'google', client_id: '', client_secret: '', redirect_url: '', enabled: false },
     line: { provider: 'line', client_id: '', client_secret: '', redirect_url: '', enabled: false },
-    meta: { provider: 'meta', client_id: '', client_secret: '', redirect_url: '', enabled: false }
+    meta: { provider: 'meta', client_id: '', client_secret: '', redirect_url: '', enabled: false },
+    discord: { provider: 'discord', client_id: '', client_secret: '', redirect_url: '', enabled: false }
   });
 
   let siteSettingsForm = $state({
@@ -249,6 +250,9 @@
           <li style="flex: 1;">
             <button class="tab-btn w-100 {activeTab === 'meta' ? 'active' : ''}" onclick={() => activeTab = 'meta'}>Meta (Facebook)</button>
           </li>
+          <li style="flex: 1;">
+            <button class="tab-btn w-100 {activeTab === 'discord' ? 'active' : ''}" onclick={() => activeTab = 'discord'}>Discord</button>
+          </li>
         </ul>
       </div>
     </div>
@@ -327,7 +331,7 @@
         </div>
       {/if}
 
-      {#each ['google', 'line', 'meta'] as provider}
+      {#each ['google', 'line', 'meta', 'discord'] as provider}
         {#if activeTab === provider}
           <div class="nm-card admin-panel-card animate-fade-in">
             <div class="card-content" style="padding: 2.5rem;">
@@ -376,7 +380,7 @@
                   <label for="{provider}_redirect_url" class="font-sans" style="font-size: 0.8rem; color: var(--wc-text-muted); display: block; margin-bottom: 6px; font-weight: 600;">リダイレクト URL (読み取り専用)</label>
                   <input id="{provider}_redirect_url" type="text" readonly class="nm-input redirect-url-box font-mono" value={computedRedirectUrl(provider)} style="margin-bottom: 0;" />
                   <span class="helper-text font-sans" style="color: var(--wc-text-muted); font-size: 0.78rem; margin-top: 6px; display: block; line-height: 1.4;">
-                    このURLをGoogleやLINE等のデベロッパーコンソールに「認証リダイレクトURI」として登録してください。
+                    このURLをGoogle、LINE、Meta、Discord等のデベロッパーコンソールに「認証リダイレクトURI」として登録してください。
                   </span>
                 </div>
 
