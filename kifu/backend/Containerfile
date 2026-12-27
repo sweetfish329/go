@@ -22,7 +22,8 @@ RUN bun run build
 # Stage 2: Go Backend Builder
 FROM golang:1.27-alpine AS backend-builder
 WORKDIR /app
-RUN apk add --no-cache git
+RUN apk add --no-cache git ca-certificates && \
+    mkdir -p /data /tmp && chmod 1777 /tmp
 # Copy Go source code
 COPY kifu/backend/ ./
 RUN go mod tidy && go mod download
@@ -30,20 +31,22 @@ RUN go mod tidy && go mod download
 RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-w -s" -o server ./cmd/server
 
 # Stage 3: Runner
-FROM alpine:latest
-RUN apk --no-cache add ca-certificates && \
-    mkdir -p /data
+FROM scratch
 WORKDIR /app
 
-# Copy built server and static frontend assets
-COPY --from=backend-builder /app/server .
-COPY --from=frontend-builder /app/kifu/frontend/dist ./dist
+# Copy CA certificates (for OAuth HTTPS requests), SQLite data/tmp directories, server binary, and static frontend assets
+COPY --from=backend-builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+COPY --from=backend-builder /data /data
+COPY --from=backend-builder /tmp /tmp
+COPY --from=backend-builder /app/server /app/server
+COPY --from=frontend-builder /app/kifu/frontend/dist /app/dist
 
 # SQLite DB Path configuration
 ENV DB_PATH=/data/kifu.db
 ENV PORT=8080
+ENV TMPDIR=/tmp
 EXPOSE 8080
 
 VOLUME ["/data"]
 
-CMD ["./server"]
+CMD ["/app/server"]
