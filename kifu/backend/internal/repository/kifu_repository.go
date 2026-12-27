@@ -376,3 +376,44 @@ func (r *KifuRepository) FindRandomPublic() (*model.Kifu, error) {
 
 	return k, nil
 }
+
+// SitemapEntry represents a minimal public kifu record for sitemap generation.
+type SitemapEntry struct {
+	ID         string
+	UploadedBy string
+	UpdatedAt  string
+}
+
+// FindPublicSitemapEntries returns only non-private kifus with an owner for sitemap.xml.
+// Private kifus (is_private = true) and unowned records are strictly excluded.
+func (r *KifuRepository) FindPublicSitemapEntries() ([]SitemapEntry, error) {
+	query := `
+	SELECT id, uploaded_by, updated_at
+	FROM kifus
+	WHERE is_private = false AND uploaded_by IS NOT NULL AND uploaded_by <> ''
+	ORDER BY updated_at DESC`
+
+	rows, err := r.db.Query(query)
+	if err != nil {
+		return nil, fmt.Errorf("failed to find public kifus for sitemap: %w", err)
+	}
+	defer rows.Close()
+
+	entries := []SitemapEntry{}
+	for rows.Next() {
+		var e SitemapEntry
+		var updatedAt sql.NullTime
+		if err := rows.Scan(&e.ID, &e.UploadedBy, &updatedAt); err != nil {
+			return nil, fmt.Errorf("failed to scan sitemap entry: %w", err)
+		}
+		if updatedAt.Valid {
+			e.UpdatedAt = updatedAt.Time.UTC().Format("2006-01-02")
+		}
+		entries = append(entries, e)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("error iterating sitemap rows: %w", err)
+	}
+
+	return entries, nil
+}

@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/xml"
 	"fmt"
 	"html"
 	"image/jpeg"
@@ -778,8 +779,13 @@ func BuildKifuOgpMeta(kifu *model.Kifu, userId string, kifuId string, scheme str
 
 	ogUrl := fmt.Sprintf("%s://%s/u/%s/%s", scheme, html.EscapeString(host), userId, kifuId)
 
+	canonicalTag := ""
+	if !kifu.IsPrivate {
+		canonicalTag = fmt.Sprintf("\n\t<link rel=\"canonical\" href=\"%s\" />", ogUrl)
+	}
+
 	ogpMeta := fmt.Sprintf(`
-	%s
+	%s%s
 	<meta name="description" content="%s" />
 	<meta name="keywords" content="%s" />
 	<meta property="og:title" content="%s | %s" />
@@ -791,7 +797,7 @@ func BuildKifuOgpMeta(kifu *model.Kifu, userId string, kifuId string, scheme str
 	<meta name="twitter:title" content="%s | %s" />
 	<meta name="twitter:description" content="%s" />
 	<meta name="twitter:url" content="%s" />`,
-		robotsTag, description, keywords, title, escapedTabName, description,
+		robotsTag, canonicalTag, description, keywords, title, escapedTabName, description,
 		ogUrl, escapedTabName,
 		title, escapedTabName, description, ogUrl,
 	)
@@ -851,6 +857,7 @@ func BuildUserListOgpMeta(escapedTabName string, ogUrl string, ogImageUrl string
 
 	return fmt.Sprintf(`
 	<meta name="robots" content="index, follow" />
+	<link rel="canonical" href="%s" />
 	<meta name="description" content="%s" />
 	<meta name="keywords" content="%s" />
 	<meta property="og:title" content="公開棋譜一覧 | %s" />
@@ -862,7 +869,7 @@ func BuildUserListOgpMeta(escapedTabName string, ogUrl string, ogImageUrl string
 	<meta name="twitter:title" content="公開棋譜一覧 | %s" />
 	<meta name="twitter:description" content="%s" />
 	<meta name="twitter:url" content="%s" />`,
-		description, keywords, escapedTabName, description, imageMeta, ogUrl, escapedTabName, cardType, escapedTabName, description, ogUrl)
+		ogUrl, description, keywords, escapedTabName, description, imageMeta, ogUrl, escapedTabName, cardType, escapedTabName, description, ogUrl)
 }
 
 func BuildDefaultOgpMeta(escapedTabName string, ogUrl string, ogImageUrl string) string {
@@ -881,6 +888,7 @@ func BuildDefaultOgpMeta(escapedTabName string, ogUrl string, ogImageUrl string)
 
 	return fmt.Sprintf(`
 	<meta name="robots" content="index, follow" />
+	<link rel="canonical" href="%s" />
 	<meta name="description" content="%s" />
 	<meta name="keywords" content="%s" />
 	<meta property="og:title" content="%s" />
@@ -892,7 +900,7 @@ func BuildDefaultOgpMeta(escapedTabName string, ogUrl string, ogImageUrl string)
 	<meta name="twitter:title" content="%s" />
 	<meta name="twitter:description" content="%s" />
 	<meta name="twitter:url" content="%s" />`,
-		description, keywords, escapedTabName, description, imageMeta, ogUrl, escapedTabName, cardType, escapedTabName, description, ogUrl)
+		ogUrl, description, keywords, escapedTabName, description, imageMeta, ogUrl, escapedTabName, cardType, escapedTabName, description, ogUrl)
 }
 
 // RootHandler handles serving the index.html and dynamically injecting site settings and OGP tags
@@ -952,8 +960,13 @@ func (h *KifuHandler) RootHandler(w http.ResponseWriter, r *http.Request) {
 	if kifuId != "" && userId != "" {
 		kifu, err := h.repo.FindByIDAndUser(kifuId, userId)
 		if err == nil && kifu != nil {
-			scheme, host := resolveSchemeAndHost(r)
-			ogpMeta = BuildKifuOgpMeta(kifu, userId, kifuId, scheme, host, escapedTabName)
+			if kifu.IsPrivate {
+				// Do not leak private kifu title/players into HTML meta tags
+				ogpMeta = `<meta name="robots" content="noindex, nofollow" />`
+			} else {
+				scheme, host := resolveSchemeAndHost(r)
+				ogpMeta = BuildKifuOgpMeta(kifu, userId, kifuId, scheme, host, escapedTabName)
+			}
 		}
 	} else if userId != "" {
 		scheme, host := resolveSchemeAndHost(r)
@@ -1197,4 +1210,83 @@ func (h *KifuHandler) serveGeneratedThumbnail(w http.ResponseWriter, kifu *model
 	w.Header().Set("Content-Length", strconv.Itoa(len(webpData)))
 	w.Header().Set("Cache-Control", "public, max-age=86400") // Cache for 1 day
 	_, _ = w.Write(webpData)
+}
+
+type sitemapURLSet struct {
+	XMLName xml.Name     `xml:"urlset"`
+	XMLNS   string       `xml:"xmlns,attr"`
+	URLs    []sitemapURL `xml:"url"`
+}
+
+type sitemapURL struct {
+	Loc        string `xml:"loc"`
+	LastMod    string `xml:"lastmod,omitempty"`
+	ChangeFreq string `xml:"changefreq,omitempty"`
+	Priority   string `xml:"priority,omitempty"`
+}
+
+// BuildSitemapXML generates sitemap.xml bytes for the homepage, users who have
+// at least one public kifu, and public kifus only.
+func BuildSitemapXML(scheme string, host string, entries []repository.SitemapEntry) ([]byte, error) {
+	baseURL := fmt.Sprintf("%s://%s", scheme, host)
+	urls := []sitemapURL{
+		{
+			Loc:        baseURL + "/",
+			ChangeFreq: "weekly",
+			Priority:   "1.0",
+		},
+	}
+
+	seenUsers := make(map[string]struct{})
+	for _, e := range entries {
+		if e.UploadedBy == "" || e.ID == "" {
+			continue
+		}
+		if _, exists := seenUsers[e.UploadedBy]; !exists {
+			seenUsers[e.UploadedBy] = struct{}{}
+			urls = append(urls, sitemapURL{
+				Loc:        fmt.Sprintf("%s/u/%s", baseURL, e.UploadedBy),
+				LastMod:    e.UpdatedAt,
+				ChangeFreq: "daily",
+				Priority:   "0.7",
+			})
+		}
+		urls = append(urls, sitemapURL{
+			Loc:        fmt.Sprintf("%s/u/%s/%s", baseURL, e.UploadedBy, e.ID),
+			LastMod:    e.UpdatedAt,
+			ChangeFreq: "monthly",
+			Priority:   "0.6",
+		})
+	}
+
+	doc := sitemapURLSet{
+		XMLNS: "http://www.sitemaps.org/schemas/sitemap/0.9",
+		URLs:  urls,
+	}
+
+	body, err := xml.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	return append([]byte(xml.Header), body...), nil
+}
+
+// SitemapHandler serves /sitemap.xml containing only public pages.
+func (h *KifuHandler) SitemapHandler(w http.ResponseWriter, r *http.Request) {
+	entries, err := h.repo.FindPublicSitemapEntries()
+	if err != nil {
+		respondWithError(w, http.StatusInternalServerError, "Failed to generate sitemap")
+		return
+	}
+
+	scheme, host := resolveSchemeAndHost(r)
+	xmlBytes, err := BuildSitemapXML(scheme, host, entries)
+	if err != nil {
+		respondWithError(w, http.StatusInternalServerError, "Failed to marshal sitemap")
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/xml; charset=utf-8")
+	w.Header().Set("Cache-Control", "public, max-age=3600")
+	_, _ = w.Write(xmlBytes)
 }

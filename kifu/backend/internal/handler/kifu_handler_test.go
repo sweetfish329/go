@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/sweetfish329/go/kifu/backend/internal/model"
+	"github.com/sweetfish329/go/kifu/backend/internal/repository"
 )
 
 func TestPrepareKifuFromSgf(t *testing.T) {
@@ -125,5 +126,53 @@ func TestBuildUserListOgpMeta(t *testing.T) {
 	}
 	if !strings.Contains(meta, `twitter:card" content="summary_large_image"`) {
 		t.Errorf("Expected twitter:card to be summary_large_image, got: %s", meta)
+	}
+	if !strings.Contains(meta, `link rel="canonical" href="https://example.com/u/user1"`) {
+		t.Errorf("Expected canonical link in user list OGP, got: %s", meta)
+	}
+}
+
+func TestBuildKifuOgpMeta_CanonicalAndPrivate(t *testing.T) {
+	pub := &model.Kifu{Title: "Public", IsPrivate: false, UpdatedAt: time.Unix(1700000000, 0)}
+	pubMeta := BuildKifuOgpMeta(pub, "u-1", "k-1", "https", "example.com", "kifu_store")
+	if !strings.Contains(pubMeta, `link rel="canonical" href="https://example.com/u/u-1/k-1"`) {
+		t.Errorf("Expected canonical link for public kifu, got: %s", pubMeta)
+	}
+
+	priv := &model.Kifu{Title: "Private", IsPrivate: true, UpdatedAt: time.Unix(1700000000, 0)}
+	privMeta := BuildKifuOgpMeta(priv, "u-1", "k-2", "https", "example.com", "kifu_store")
+	if strings.Contains(privMeta, `rel="canonical"`) {
+		t.Errorf("Expected no canonical link for private kifu, got: %s", privMeta)
+	}
+	if !strings.Contains(privMeta, `robots" content="noindex, nofollow"`) {
+		t.Errorf("Expected noindex, nofollow for private kifu, got: %s", privMeta)
+	}
+}
+
+func TestBuildSitemapXML(t *testing.T) {
+	entries := []repository.SitemapEntry{
+		{ID: "k-1", UploadedBy: "u-1", UpdatedAt: "2026-12-20"},
+		{ID: "k-2", UploadedBy: "u-1", UpdatedAt: "2026-12-21"},
+		{ID: "", UploadedBy: "u-empty", UpdatedAt: "2026-12-21"},
+	}
+
+	xmlBytes, err := BuildSitemapXML("https", "kifu.sweetfish.me", entries)
+	if err != nil {
+		t.Fatalf("BuildSitemapXML failed: %v", err)
+	}
+	xmlStr := string(xmlBytes)
+
+	if !strings.Contains(xmlStr, "<loc>https://kifu.sweetfish.me/</loc>") {
+		t.Errorf("Expected homepage URL in sitemap, got: %s", xmlStr)
+	}
+	if strings.Count(xmlStr, "<loc>https://kifu.sweetfish.me/u/u-1</loc>") != 1 {
+		t.Errorf("Expected deduplicated user URL in sitemap, got: %s", xmlStr)
+	}
+	if !strings.Contains(xmlStr, "<loc>https://kifu.sweetfish.me/u/u-1/k-1</loc>") ||
+		!strings.Contains(xmlStr, "<loc>https://kifu.sweetfish.me/u/u-1/k-2</loc>") {
+		t.Errorf("Expected public kifu URLs in sitemap, got: %s", xmlStr)
+	}
+	if strings.Contains(xmlStr, "u-empty") {
+		t.Errorf("Expected invalid entry without kifu ID to be excluded, got: %s", xmlStr)
 	}
 }

@@ -51,3 +51,5 @@ Disallow: /?admin
 Disallow: /*?*admin
 Allow: /
 
+Sitemap: https://kifu.sweetfish.me/sitemap.xml
+

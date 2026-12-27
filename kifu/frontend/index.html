@@ -7,17 +7,7 @@
     
     <title>kifu_store</title>
 
-    <!-- Open Graph / Twitter Meta Tags (Root / Fallback) -->
-    <meta property="og:type" content="website" />
-    <meta property="og:title" content="碁盤・棋譜ストア (kifu_store) - 囲碁の棋譜記録・共有・SGFダウンロード" />
-    <meta property="og:description" content="「碁盤・棋譜ストア」は、ブラウザで囲碁の対局を再生・検討できるWebツールです。SGFの作成・ダウンロード、URL共有やSNS向け盤面画像の自動生成に対応しています。" />
-    <meta property="og:image" content="/ogp-default.png" />
-    <meta property="og:image:width" content="1200" />
-    <meta property="og:image:height" content="630" />
-    <meta name="twitter:card" content="summary_large_image" />
-    <meta name="twitter:title" content="碁盤・棋譜ストア (kifu_store) - 囲碁の棋譜記録・共有・SGFダウンロード" />
-    <meta name="twitter:description" content="「碁盤・棋譜ストア」は、ブラウザで囲碁の対局を再生・検討できるWebツールです。SGFの作成・ダウンロード、URL共有やSNS向け盤面画像の自動生成に対応しています。" />
-    <meta name="twitter:image" content="/ogp-default.png" />
+    <!-- Open Graph / Twitter / canonical / description tags are injected dynamically by Go RootHandler -->
 
     <!-- Import Google Icon Font -->
     <link href="https://fonts.googleapis.com/icon?family=Material+Icons" rel="stylesheet">
@@ -38,9 +28,19 @@
       <!-- 検索エンジン向けの静的なコンテンツ ＆ ロード中のフォールバック -->
       <div class="initial-loading-container" style="display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 80vh; font-family: 'Shippori Mincho B1', 'Noto Sans JP', serif; color: #2e2e2a; padding: 2rem; text-align: center; box-sizing: border-box;">
         <h1 style="font-size: 1.8rem; margin-bottom: 1rem; font-weight: 700; border-bottom: 1.5px solid #2e2e2a; padding-bottom: 8px; display: inline-block;">碁盤・棋譜ストア (kifu_store)</h1>
-        <p style="max-width: 480px; font-size: 0.95rem; line-height: 1.6; margin-bottom: 2rem; color: #5f5f59;">
-          囲碁の対局をブラウザ上で再生・検討できるツールです。棋譜（SGFファイル）の編集、コメントや変化図の保存、限定公開・一般公開による棋譜共有、そしてSGF形式でのダウンロードをシームレスに行えます。
+        <p style="max-width: 560px; font-size: 0.95rem; line-height: 1.7; margin-bottom: 1.5rem; color: #5f5f59;">
+          囲碁の対局をブラウザ上で再生・検討・管理できる無料のWebツールです。棋譜（SGFファイル）の作成や編集、コメント・変化図の保存、URL共有、SNS向け盤面OGP画像の自動生成、SGF形式でのダウンロードに対応しています。
         </p>
+        <section aria-label="主な機能" style="max-width: 560px; text-align: left; font-family: 'DM Sans', 'Noto Sans JP', sans-serif; font-size: 0.9rem; line-height: 1.7; color: #4a4a45; margin-bottom: 2rem;">
+          <h2 style="font-size: 1.05rem; font-weight: 700; margin: 0 0 0.5rem 0; color: #2e2e2a;">主な機能</h2>
+          <ul style="margin: 0; padding-left: 1.25rem; list-style-type: disc;">
+            <li>ブラウザ上で完結する19路盤の棋譜再生・検討・変化図とコメントの記録</li>
+            <li>SGFファイルのアップロード・編集・ダウンロード（文字コードや日付の自動整形に対応）</li>
+            <li>公開・非公開・期限付き限定URL共有の柔軟なプライバシー管理</li>
+            <li>SNSシェア用の盤面OGP画像および一覧サムネイルの自動生成</li>
+            <li>カメラ撮影・画像からの棋譜認識（WebAssembly / ブラウザ内処理）</li>
+          </ul>
+        </section>
         <div class="spinner" style="border: 2.5px solid #2e2e2a; border-radius: 50%; width: 28px; height: 28px; border-top-color: transparent; animation: spin 0.8s linear infinite; margin-bottom: 12px; box-sizing: border-box;"></div>
         <div style="font-size: 0.72rem; font-family: 'JetBrains Mono', monospace; letter-spacing: 0.1em; color: #8e8e88; text-transform: uppercase;">LOADING APPLICATION...</div>
       </div>
