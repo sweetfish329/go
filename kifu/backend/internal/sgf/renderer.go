@@ -23,7 +23,8 @@ type starPoint struct {
 }
 
 func getStarPoints(size int) []starPoint {
-	if size == 19 {
+	switch size {
+	case 19:
 		idxs := []int{3, 9, 15}
 		pts := []starPoint{}
 		for _, x := range idxs {
@@ -32,11 +33,11 @@ func getStarPoints(size int) []starPoint {
 			}
 		}
 		return pts
-	} else if size == 13 {
+	case 13:
 		return []starPoint{
 			{3, 3}, {3, 9}, {9, 3}, {9, 9}, {6, 6},
 		}
-	} else if size == 9 {
+	case 9:
 		return []starPoint{
 			{2, 2}, {2, 6}, {6, 2}, {6, 6}, {4, 4},
 		}

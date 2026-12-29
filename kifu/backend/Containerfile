@@ -1,5 +1,5 @@
 # Stage 0: WASM Builder (Go Vision & Engine)
-FROM golang:1.27-alpine AS wasm-builder
+FROM golang:1.27.5-alpine AS wasm-builder
 WORKDIR /app
 COPY wasm-kifu/ ./wasm-kifu/
 WORKDIR /app/wasm-kifu
@@ -20,7 +20,7 @@ COPY --from=wasm-builder /app/wasm-kifu/web/wasm/wasm_exec.js ./public/wasm/wasm
 RUN bun run build
 
 # Stage 2: Go Backend Builder
-FROM golang:1.27-alpine AS backend-builder
+FROM golang:1.27.5-alpine AS backend-builder
 WORKDIR /app
 RUN apk add --no-cache git ca-certificates && \
     mkdir -p /data /tmp && chmod 1777 /tmp

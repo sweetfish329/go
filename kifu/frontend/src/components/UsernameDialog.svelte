@@ -23,9 +23,8 @@
     error = null;
 
     try {
-      const res = await fetch('/api/auth/username', {
+      const res = await auth.fetchWithAuth('/api/auth/username', {
         method: 'PUT',
-        headers: auth.getHeaders(),
         body: JSON.stringify({
           username: newUsername.trim()
         })

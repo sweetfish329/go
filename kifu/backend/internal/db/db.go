@@ -154,6 +154,25 @@ func runMigrations(db *sql.DB) error {
 		updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 	);`
 
+	// Create refresh_tokens table (stores only SHA-256 hash of raw refresh tokens)
+	refreshTokensTableQuery := `
+	CREATE TABLE IF NOT EXISTS refresh_tokens (
+		id TEXT PRIMARY KEY,
+		user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+		token_hash TEXT UNIQUE NOT NULL,
+		family_id TEXT NOT NULL,
+		expires_at TIMESTAMP NOT NULL,
+		revoked_at TIMESTAMP,
+		replaced_by TEXT,
+		user_agent TEXT NOT NULL DEFAULT '',
+		created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+	);`
+
+	refreshTokensIndexQuery := `
+	CREATE INDEX IF NOT EXISTS idx_refresh_tokens_user_id ON refresh_tokens(user_id);
+	CREATE INDEX IF NOT EXISTS idx_refresh_tokens_family_id ON refresh_tokens(family_id);
+	`
+
 	_, err := db.Exec(usersTableQuery)
 	if err != nil {
 		return fmt.Errorf("failed to create users table: %w", err)
@@ -187,6 +206,16 @@ func runMigrations(db *sql.DB) error {
 	_, err = db.Exec(siteSettingsTableQuery)
 	if err != nil {
 		return fmt.Errorf("failed to create site_settings table: %w", err)
+	}
+
+	_, err = db.Exec(refreshTokensTableQuery)
+	if err != nil {
+		return fmt.Errorf("failed to create refresh_tokens table: %w", err)
+	}
+
+	_, err = db.Exec(refreshTokensIndexQuery)
+	if err != nil {
+		return fmt.Errorf("failed to create refresh_tokens indexes: %w", err)
 	}
 
 	// Run migration to add user_id to reviews if it doesn't exist
@@ -237,7 +266,7 @@ func hasColumn(db *sql.DB, tableName, columnName string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	for rows.Next() {
 		var cid int

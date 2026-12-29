@@ -24,13 +24,13 @@ func main() {
 	if err != nil {
 		log.Fatalf("Failed to open DB: %v", err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	rows, err := db.Query("SELECT id, title, sgf_data FROM kifus")
 	if err != nil {
 		log.Fatalf("Query failed: %v", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	type Item struct {
 		id     string
@@ -53,7 +53,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("Prepare update failed: %v", err)
 	}
-	defer updateStmt.Close()
+	defer func() { _ = updateStmt.Close() }()
 
 	var successCount, errorCount int
 	for i, it := range items {

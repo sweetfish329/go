@@ -137,12 +137,8 @@
     error = null;
 
     try {
-      const res = await fetch(`/api/kifus/${kifu.id}/metadata`, {
+      const res = await auth.fetchWithAuth(`/api/kifus/${kifu.id}/metadata`, {
         method: 'PUT',
-        headers: {
-          ...auth.getHeaders(),
-          'Content-Type': 'application/json',
-        },
         body: JSON.stringify({
           title: title.trim(),
           black_player: blackPlayer.trim(),

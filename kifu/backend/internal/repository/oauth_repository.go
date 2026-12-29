@@ -89,7 +89,7 @@ func (r *OAuthRepository) FindAll() ([]*model.OAuthSetting, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to fetch oauth settings: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	settings := []*model.OAuthSetting{}
 	for rows.Next() {

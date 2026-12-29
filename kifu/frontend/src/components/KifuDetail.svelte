@@ -199,15 +199,11 @@
 
         reviewRes = await fetch(`/api/share/${shareToken}/reviews`);
       } else {
-        kifuRes = await fetch(`/api/kifus/${kifuId}`, {
-          headers: auth.getHeaders()
-        });
+        kifuRes = await auth.fetchWithAuth(`/api/kifus/${kifuId}`);
         if (!kifuRes.ok) throw new Error("Failed to fetch kifu details");
         kifu = await kifuRes.json();
 
-        reviewRes = await fetch(`/api/kifus/${kifuId}/reviews`, {
-          headers: auth.getHeaders()
-        });
+        reviewRes = await auth.fetchWithAuth(`/api/kifus/${kifuId}/reviews`);
       }
 
       if (!kifu) throw new Error("Kifu data is null");
@@ -857,29 +853,25 @@
 
       if (editingReviewId) {
         // Update existing review
-        res = await fetch(`/api/kifus/${kifuId}/reviews/${editingReviewId}`, {
+        res = await auth.fetchWithAuth(`/api/kifus/${kifuId}/reviews/${editingReviewId}`, {
           method: 'PUT',
-          headers: auth.getHeaders(),
           body: JSON.stringify(payload)
         });
       } else {
         // Create new review
         if (isPublicProfileMode) {
-          res = await fetch(`/api/u/${userId}/kifus/${kifuId}/reviews`, {
+          res = await auth.fetchWithAuth(`/api/u/${userId}/kifus/${kifuId}/reviews`, {
             method: 'POST',
-            headers: auth.getHeaders(),
             body: JSON.stringify(payload)
           });
         } else if (shareToken) {
-          res = await fetch(`/api/share/${shareToken}/reviews`, {
+          res = await auth.fetchWithAuth(`/api/share/${shareToken}/reviews`, {
             method: 'POST',
-            headers: auth.getHeaders(),
             body: JSON.stringify(payload)
           });
         } else {
-          res = await fetch(`/api/kifus/${kifuId}/reviews`, {
+          res = await auth.fetchWithAuth(`/api/kifus/${kifuId}/reviews`, {
             method: 'POST',
-            headers: auth.getHeaders(),
             body: JSON.stringify(payload)
           });
         }
@@ -972,9 +964,8 @@
     if (!confirm("この指導コメントと変化図のまとまりを削除してもよろしいですか？")) return;
 
     try {
-      const res = await fetch(`/api/kifus/${kifuId}/reviews/${reviewId}`, {
-        method: 'DELETE',
-        headers: auth.getHeaders()
+      const res = await auth.fetchWithAuth(`/api/kifus/${kifuId}/reviews/${reviewId}`, {
+        method: 'DELETE'
       });
 
       if (!res.ok) {

@@ -19,7 +19,7 @@ func (r *SiteSettingRepository) FindAll() (map[string]string, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to fetch site settings: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	settings := make(map[string]string)
 	// Initialize default values just in case

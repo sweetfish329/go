@@ -73,7 +73,7 @@ func (r *ReviewRepository) FindByKifuID(kifuID string) ([]*model.Review, error) 
 	if err != nil {
 		return nil, fmt.Errorf("failed to find reviews by kifu_id: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	reviews := []*model.Review{}
 	for rows.Next() {

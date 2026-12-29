@@ -79,8 +79,7 @@
     error = null; // 前回のエラーをクリア
     try {
       const url = publicMode ? `/api/u/${userId}/kifus` : '/api/kifus';
-      const headers = publicMode ? {} : auth.getHeaders();
-      const res = await fetch(url, { headers });
+      const res = publicMode ? await fetch(url) : await auth.fetchWithAuth(url);
       if (!res.ok) {
         if (res.status === 401) {
           // トークンが無効・期限切れの場合は再ログイン促す
@@ -106,12 +105,8 @@
         sgf_data: sgfData.trim()
       };
 
-      const res = await fetch('/api/kifus', {
+      const res = await auth.fetchWithAuth('/api/kifus', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...auth.getHeaders()
-        },
         body: JSON.stringify(payload)
       });
 
@@ -147,9 +142,8 @@
     if (!confirm("本当にこの棋譜を削除しますか？")) return;
 
     try {
-      const res = await fetch(`/api/kifus/${id}`, {
-        method: 'DELETE',
-        headers: auth.getHeaders()
+      const res = await auth.fetchWithAuth(`/api/kifus/${id}`, {
+        method: 'DELETE'
       });
       if (!res.ok) throw new Error("Failed to delete game");
       

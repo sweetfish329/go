@@ -36,7 +36,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("Database initialization failed: %v", err)
 	}
-	defer database.Close()
+	defer func() { _ = database.Close() }()
 
 	// Initialize repositories
 	kifuRepo := repository.NewKifuRepository(database)
@@ -44,11 +44,12 @@ func main() {
 	userRepo := repository.NewUserRepository(database)
 	oauthRepo := repository.NewOAuthRepository(database)
 	siteSettingRepo := repository.NewSiteSettingRepository(database)
+	refreshTokenRepo := repository.NewRefreshTokenRepository(database)
 
 	// Initialize handlers
 	kifuHandler := handler.NewKifuHandler(kifuRepo, siteSettingRepo)
 	reviewHandler := handler.NewReviewHandler(reviewRepo, kifuRepo)
-	authHandler := handler.NewAuthHandler(userRepo, oauthRepo, siteSettingRepo)
+	authHandler := handler.NewAuthHandler(userRepo, oauthRepo, siteSettingRepo, refreshTokenRepo)
 	adminHandler := handler.NewAdminHandler(oauthRepo, siteSettingRepo)
 
 	// Routing setup

@@ -107,9 +107,8 @@
   async function autoGenerateShareToken() {
     loading = true;
     try {
-      const res = await fetch(`/api/kifus/${kifu.id}/share`, {
+      const res = await auth.fetchWithAuth(`/api/kifus/${kifu.id}/share`, {
         method: 'POST',
-        headers: auth.getHeaders(),
         body: JSON.stringify({
           disable: false,
           expires_in_days: null
@@ -613,21 +612,11 @@
   async function generateAndUploadOgp(): Promise<void> {
     const blob = await generateOgpBlob();
     
-    // Extract csrf_token cookie value
-    const headers: Record<string, string> = {
-      'Authorization': auth.getHeaders()['Authorization'] || '',
-      'Content-Type': 'image/png'
-    };
-    if (typeof document !== "undefined") {
-      const match = document.cookie.match(/(?:^|; )csrf_token=([^;]*)/);
-      if (match && match[1]) {
-        headers["X-CSRF-Token"] = decodeURIComponent(match[1]);
-      }
-    }
-
-    const res = await fetch(`/api/kifus/${kifu.id}/ogp`, {
+    const res = await auth.fetchWithAuth(`/api/kifus/${kifu.id}/ogp`, {
       method: 'PUT',
-      headers,
+      headers: {
+        'Content-Type': 'image/png'
+      },
       body: blob
     });
     if (!res.ok) {
@@ -711,9 +700,8 @@
     try {
       if (isPrivate) {
         // 1. Request new share token (URL regeneration)
-        const res = await fetch(`/api/kifus/${kifu.id}/share`, {
+        const res = await auth.fetchWithAuth(`/api/kifus/${kifu.id}/share`, {
           method: 'POST',
-          headers: auth.getHeaders(),
           body: JSON.stringify({
             disable: false, // Ensure active sharing
             expires_in_days: null // Never expires by default
@@ -781,9 +769,8 @@
     loading = true;
     const nextIsPrivate = !setPublic;
     try {
-      const res = await fetch(`/api/kifus/${kifu.id}/privacy`, {
+      const res = await auth.fetchWithAuth(`/api/kifus/${kifu.id}/privacy`, {
         method: 'PUT',
-        headers: auth.getHeaders(),
         body: JSON.stringify({
           is_private: nextIsPrivate
         })

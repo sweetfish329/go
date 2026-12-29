@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -17,39 +18,35 @@ import (
 )
 
 type AuthHandler struct {
-	repo            *repository.UserRepository
-	oauthRepo       *repository.OAuthRepository
-	siteSettingRepo *repository.SiteSettingRepository
+	repo             *repository.UserRepository
+	oauthRepo        *repository.OAuthRepository
+	siteSettingRepo  *repository.SiteSettingRepository
+	refreshTokenRepo *repository.RefreshTokenRepository
 }
 
-func NewAuthHandler(repo *repository.UserRepository, oauthRepo *repository.OAuthRepository, siteSettingRepo *repository.SiteSettingRepository) *AuthHandler {
-	return &AuthHandler{repo: repo, oauthRepo: oauthRepo, siteSettingRepo: siteSettingRepo}
-}
-
-type AuthRequest struct {
-	Username string `json:"username"`
-	Password string `json:"password"`
-}
-
-type OAuthLoginRequest struct {
-	Provider        string `json:"provider"`
-	ProviderUserID  string `json:"provider_user_id"`
-	DefaultUsername string `json:"default_username"`
+func NewAuthHandler(
+	repo *repository.UserRepository,
+	oauthRepo *repository.OAuthRepository,
+	siteSettingRepo *repository.SiteSettingRepository,
+	refreshTokenRepo *repository.RefreshTokenRepository,
+) *AuthHandler {
+	return &AuthHandler{
+		repo:             repo,
+		oauthRepo:        oauthRepo,
+		siteSettingRepo:  siteSettingRepo,
+		refreshTokenRepo: refreshTokenRepo,
+	}
 }
 
 type UpdateUsernameRequest struct {
 	Username string `json:"username"`
 }
 
-type AuthResponse struct {
-	Token string      `json:"token"`
-	User  *model.User `json:"user"`
-}
-
 func (h *AuthHandler) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/auth/register", h.Register)
 	mux.HandleFunc("POST /api/auth/login", h.Login)
 	mux.HandleFunc("POST /api/auth/logout", h.Logout)
+	mux.HandleFunc("POST /api/auth/refresh", h.Refresh)
 	mux.HandleFunc("GET /api/auth/providers", h.GetEnabledProviders)
 	mux.HandleFunc("GET /api/users/{userId}/username", h.GetUsername)
 	// Real OAuth2 flow endpoints
@@ -304,7 +301,7 @@ func (h *AuthHandler) OAuth2Callback(w http.ResponseWriter, r *http.Request) {
 		respondWithError(w, http.StatusInternalServerError, "Failed to fetch user profile: "+err.Error())
 		return
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	var profile struct {
 		ID          string `json:"id"`
@@ -380,29 +377,29 @@ func (h *AuthHandler) OAuth2Callback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	secure := r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https" || os.Getenv("COOKIE_SECURE") == "true"
-	http.SetCookie(w, &http.Cookie{
-		Name:     "session_token",
-		Value:    jwtToken,
-		Path:     "/",
-		HttpOnly: true,
-		Secure:   secure,
-		SameSite: http.SameSiteLaxMode,
-	})
-
-	// Rotate CSRF token upon successful OAuth authentication
-	newCsrfBytes := make([]byte, 16)
-	if _, err := rand.Read(newCsrfBytes); err == nil {
-		newCsrfToken := hex.EncodeToString(newCsrfBytes)
-		http.SetCookie(w, &http.Cookie{
-			Name:     "csrf_token",
-			Value:    newCsrfToken,
-			Path:     "/",
-			HttpOnly: false, // Must be readable by frontend JavaScript
-			Secure:   secure,
-			SameSite: http.SameSiteLaxMode,
-		})
+	rawRefresh, refreshHash, err := GenerateRefreshToken()
+	if err != nil {
+		respondWithError(w, http.StatusInternalServerError, "Failed to generate refresh token")
+		return
 	}
+
+	rt := &model.RefreshToken{
+		UserID:    user.ID,
+		TokenHash: refreshHash,
+		ExpiresAt: time.Now().Add(RefreshTokenTTL),
+		UserAgent: r.UserAgent(),
+	}
+	if err := h.refreshTokenRepo.Create(rt); err != nil {
+		respondWithError(w, http.StatusInternalServerError, "Failed to persist refresh token")
+		return
+	}
+
+	// Best-effort cleanup of expired tokens
+	_ = h.refreshTokenRepo.DeleteExpired(time.Now())
+
+	setSessionCookie(w, r, jwtToken, AccessTokenTTL)
+	setRefreshCookie(w, r, rawRefresh, RefreshTokenTTL)
+	rotateCSRFCookie(w, r)
 
 	// Redirect to frontend with success query parameter
 	redirectURL := "/?oauth_success=true"
@@ -495,33 +492,105 @@ func getUserInfoURL(provider string) string {
 	}
 }
 
+// Refresh validates the refresh_token cookie, rotates it atomically, and issues a new access token.
+// Presenting an already-revoked token triggers family-wide revocation to mitigate token theft.
+func (h *AuthHandler) Refresh(w http.ResponseWriter, r *http.Request) {
+	cookie, err := r.Cookie(refreshCookieName)
+	if err != nil || cookie.Value == "" {
+		clearAuthCookies(w, r)
+		respondWithError(w, http.StatusUnauthorized, "Refresh token missing")
+		return
+	}
+
+	tokenHash := HashRefreshToken(cookie.Value)
+	rt, err := h.refreshTokenRepo.FindByTokenHash(tokenHash)
+	if err != nil {
+		respondWithError(w, http.StatusInternalServerError, "Failed to verify refresh token")
+		return
+	}
+	if rt == nil {
+		clearAuthCookies(w, r)
+		respondWithError(w, http.StatusUnauthorized, "Invalid refresh token")
+		return
+	}
+
+	// Reuse detection: revoked token presented again -> revoke entire token family
+	if rt.RevokedAt != nil {
+		_ = h.refreshTokenRepo.RevokeFamily(rt.FamilyID)
+		clearAuthCookies(w, r)
+		respondWithError(w, http.StatusUnauthorized, "Refresh token has been revoked")
+		return
+	}
+
+	if time.Now().After(rt.ExpiresAt) {
+		_ = h.refreshTokenRepo.RevokeByTokenHash(tokenHash)
+		clearAuthCookies(w, r)
+		respondWithError(w, http.StatusUnauthorized, "Refresh token expired")
+		return
+	}
+
+	user, err := h.repo.FindByID(rt.UserID)
+	if err != nil {
+		respondWithError(w, http.StatusInternalServerError, "Failed to load user")
+		return
+	}
+	if user == nil {
+		_ = h.refreshTokenRepo.RevokeFamily(rt.FamilyID)
+		clearAuthCookies(w, r)
+		respondWithError(w, http.StatusUnauthorized, "User not found")
+		return
+	}
+
+	newRawRefresh, newRefreshHash, err := GenerateRefreshToken()
+	if err != nil {
+		respondWithError(w, http.StatusInternalServerError, "Failed to generate refresh token")
+		return
+	}
+
+	newRT := &model.RefreshToken{
+		UserID:    user.ID,
+		TokenHash: newRefreshHash,
+		FamilyID:  rt.FamilyID,
+		ExpiresAt: time.Now().Add(RefreshTokenTTL),
+		UserAgent: r.UserAgent(),
+	}
+	if err := h.refreshTokenRepo.Rotate(rt.ID, newRT); err != nil {
+		if errors.Is(err, repository.ErrRefreshTokenAlreadyUsed) {
+			_ = h.refreshTokenRepo.RevokeFamily(rt.FamilyID)
+			clearAuthCookies(w, r)
+			respondWithError(w, http.StatusUnauthorized, "Refresh token already used")
+			return
+		}
+		respondWithError(w, http.StatusInternalServerError, "Failed to rotate refresh token")
+		return
+	}
+
+	jwtToken, err := GenerateToken(user.ID, user.Username)
+	if err != nil {
+		respondWithError(w, http.StatusInternalServerError, "Failed to generate access token")
+		return
+	}
+
+	setSessionCookie(w, r, jwtToken, AccessTokenTTL)
+	setRefreshCookie(w, r, newRawRefresh, RefreshTokenTTL)
+	// Keep existing CSRF token alive with updated expiry
+	if csrfCookie, err := r.Cookie(csrfCookieName); err == nil && csrfCookie.Value != "" {
+		setCSRFCookie(w, r, csrfCookie.Value)
+	} else {
+		rotateCSRFCookie(w, r)
+	}
+
+	respondWithJSON(w, http.StatusOK, map[string]interface{}{
+		"user": user,
+	})
+}
+
 func (h *AuthHandler) Logout(w http.ResponseWriter, r *http.Request) {
-	secure := r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https" || os.Getenv("COOKIE_SECURE") == "true"
+	if cookie, err := r.Cookie(refreshCookieName); err == nil && cookie.Value != "" {
+		_ = h.refreshTokenRepo.RevokeByTokenHash(HashRefreshToken(cookie.Value))
+	}
 
-	// Clear session token with matching attributes
-	http.SetCookie(w, &http.Cookie{
-		Name:     "session_token",
-		Value:    "",
-		Path:     "/",
-		MaxAge:   -1,
-		Expires:  time.Unix(0, 0),
-		HttpOnly: true,
-		Secure:   secure,
-		SameSite: http.SameSiteLaxMode,
-	})
-
-	// Clear CSRF token with matching attributes
-	http.SetCookie(w, &http.Cookie{
-		Name:     "csrf_token",
-		Value:    "",
-		Path:     "/",
-		MaxAge:   -1,
-		Expires:  time.Unix(0, 0),
-		HttpOnly: false,
-		Secure:   secure,
-		SameSite: http.SameSiteLaxMode,
-	})
-
+	clearAuthCookies(w, r)
 	respondWithJSON(w, http.StatusOK, map[string]string{"result": "success"})
 }
 

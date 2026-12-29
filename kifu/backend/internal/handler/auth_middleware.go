@@ -3,6 +3,8 @@ package handler
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -12,6 +14,16 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
+)
+
+const (
+	AccessTokenTTL  = 15 * time.Minute
+	RefreshTokenTTL = 30 * 24 * time.Hour
+	AdminTokenTTL   = 12 * time.Hour
+
+	sessionCookieName = "session_token"
+	refreshCookieName = "refresh_token"
+	csrfCookieName    = "csrf_token"
 )
 
 type contextKey string
@@ -38,7 +50,7 @@ type Claims struct {
 }
 
 func GenerateToken(userID string, username string) (string, error) {
-	expirationTime := time.Now().Add(24 * time.Hour) // 1 day
+	expirationTime := time.Now().Add(AccessTokenTTL)
 	claims := &Claims{
 		UserID:   userID,
 		Username: username,
@@ -52,7 +64,7 @@ func GenerateToken(userID string, username string) (string, error) {
 }
 
 func GenerateAdminToken(userID string, username string) (string, error) {
-	expirationTime := time.Now().Add(12 * time.Hour) // 12 hours
+	expirationTime := time.Now().Add(AdminTokenTTL)
 	claims := &Claims{
 		UserID:   userID,
 		Username: username,
@@ -64,6 +76,106 @@ func GenerateAdminToken(userID string, username string) (string, error) {
 
 	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
 	return token.SignedString(jwtSecret)
+}
+
+// GenerateRefreshToken returns a cryptographically random opaque token and its SHA-256 hex hash.
+func GenerateRefreshToken() (rawToken string, tokenHash string, err error) {
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		return "", "", err
+	}
+	rawToken = base64.RawURLEncoding.EncodeToString(b)
+	return rawToken, HashRefreshToken(rawToken), nil
+}
+
+// HashRefreshToken computes the SHA-256 hex hash of a raw refresh token.
+func HashRefreshToken(rawToken string) string {
+	sum := sha256.Sum256([]byte(rawToken))
+	return hex.EncodeToString(sum[:])
+}
+
+func isCookieSecure(r *http.Request) bool {
+	return r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https" || os.Getenv("COOKIE_SECURE") == "true"
+}
+
+func setSessionCookie(w http.ResponseWriter, r *http.Request, token string, ttl time.Duration) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     sessionCookieName,
+		Value:    token,
+		Path:     "/",
+		MaxAge:   int(ttl.Seconds()),
+		Expires:  time.Now().Add(ttl),
+		HttpOnly: true,
+		Secure:   isCookieSecure(r),
+		SameSite: http.SameSiteLaxMode,
+	})
+}
+
+func setRefreshCookie(w http.ResponseWriter, r *http.Request, token string, ttl time.Duration) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     refreshCookieName,
+		Value:    token,
+		Path:     "/api/auth",
+		MaxAge:   int(ttl.Seconds()),
+		Expires:  time.Now().Add(ttl),
+		HttpOnly: true,
+		Secure:   isCookieSecure(r),
+		SameSite: http.SameSiteLaxMode,
+	})
+}
+
+func setCSRFCookie(w http.ResponseWriter, r *http.Request, token string) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     csrfCookieName,
+		Value:    token,
+		Path:     "/",
+		MaxAge:   int(RefreshTokenTTL.Seconds()),
+		Expires:  time.Now().Add(RefreshTokenTTL),
+		HttpOnly: false, // Must be readable by frontend JavaScript
+		Secure:   isCookieSecure(r),
+		SameSite: http.SameSiteLaxMode,
+	})
+}
+
+func rotateCSRFCookie(w http.ResponseWriter, r *http.Request) {
+	b := make([]byte, 16)
+	if _, err := rand.Read(b); err == nil {
+		setCSRFCookie(w, r, hex.EncodeToString(b))
+	}
+}
+
+func clearAuthCookies(w http.ResponseWriter, r *http.Request) {
+	secure := isCookieSecure(r)
+	http.SetCookie(w, &http.Cookie{
+		Name:     sessionCookieName,
+		Value:    "",
+		Path:     "/",
+		MaxAge:   -1,
+		Expires:  time.Unix(0, 0),
+		HttpOnly: true,
+		Secure:   secure,
+		SameSite: http.SameSiteLaxMode,
+	})
+	http.SetCookie(w, &http.Cookie{
+		Name:     refreshCookieName,
+		Value:    "",
+		Path:     "/api/auth",
+		MaxAge:   -1,
+		Expires:  time.Unix(0, 0),
+		HttpOnly: true,
+		Secure:   secure,
+		SameSite: http.SameSiteLaxMode,
+	})
+	http.SetCookie(w, &http.Cookie{
+		Name:     csrfCookieName,
+		Value:    "",
+		Path:     "/",
+		MaxAge:   -1,
+		Expires:  time.Unix(0, 0),
+		HttpOnly: false,
+		Secure:   secure,
+		SameSite: http.SameSiteLaxMode,
+	})
 }
 
 func ValidateToken(tokenStr string) (*Claims, error) {
@@ -175,33 +287,19 @@ func AdminMiddleware(next http.Handler) http.Handler {
 // CSRFMiddleware handles CSRF protection using Double-Submit Cookie pattern for stateful API endpoints
 func CSRFMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		secure := r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https" || os.Getenv("COOKIE_SECURE") == "true"
-
 		// Skip CSRF check for safe methods
 		if r.Method == "GET" || r.Method == "OPTIONS" || r.Method == "HEAD" {
 			// Generate or reuse CSRF token and set in cookie if not present or empty
-			cookie, err := r.Cookie("csrf_token")
-			var csrfToken string
+			cookie, err := r.Cookie(csrfCookieName)
 			if err != nil || cookie.Value == "" {
-				b := make([]byte, 16)
-				if _, err := rand.Read(b); err == nil {
-					csrfToken = hex.EncodeToString(b)
-					http.SetCookie(w, &http.Cookie{
-						Name:     "csrf_token",
-						Value:    csrfToken,
-						Path:     "/",
-						HttpOnly: false, // Must be readable by frontend JavaScript
-						Secure:   secure,
-						SameSite: http.SameSiteLaxMode,
-					})
-				}
+				rotateCSRFCookie(w, r)
 			}
 			next.ServeHTTP(w, r)
 			return
 		}
 
 		// Verify CSRF token for mutative requests
-		cookie, err := r.Cookie("csrf_token")
+		cookie, err := r.Cookie(csrfCookieName)
 		if err != nil || cookie.Value == "" {
 			respondWithError(w, http.StatusForbidden, "CSRF token missing")
 			return

@@ -80,6 +80,17 @@ func setupTestDB(t *testing.T) *sql.DB {
 		value TEXT NOT NULL,
 		updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 	);
+	CREATE TABLE refresh_tokens (
+		id TEXT PRIMARY KEY,
+		user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+		token_hash TEXT UNIQUE NOT NULL,
+		family_id TEXT NOT NULL,
+		expires_at TIMESTAMP NOT NULL,
+		revoked_at TIMESTAMP,
+		replaced_by TEXT,
+		user_agent TEXT NOT NULL DEFAULT '',
+		created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+	);
 	`
 
 	if _, err := db.Exec(schema); err != nil {
@@ -91,7 +102,7 @@ func setupTestDB(t *testing.T) *sql.DB {
 
 func TestUserRepository(t *testing.T) {
 	db := setupTestDB(t)
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	repo := NewUserRepository(db)
 
@@ -144,7 +155,7 @@ func TestUserRepository(t *testing.T) {
 
 func TestKifuRepository(t *testing.T) {
 	db := setupTestDB(t)
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	userRepo := NewUserRepository(db)
 	user := &model.User{Username: "kifu_owner"}
@@ -320,7 +331,7 @@ func TestKifuRepository(t *testing.T) {
 
 func TestReviewRepository(t *testing.T) {
 	db := setupTestDB(t)
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	userRepo := NewUserRepository(db)
 	user := &model.User{Username: "reviewer"}
@@ -389,7 +400,7 @@ func TestReviewRepository(t *testing.T) {
 
 func TestSiteSettingRepository(t *testing.T) {
 	db := setupTestDB(t)
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	repo := NewSiteSettingRepository(db)
 	if err := repo.Save("title", "Custom Title"); err != nil {
@@ -402,5 +413,68 @@ func TestSiteSettingRepository(t *testing.T) {
 	}
 	if settings["title"] != "Custom Title" {
 		t.Errorf("Expected title 'Custom Title', got %q", settings["title"])
+	}
+}
+
+func TestRefreshTokenRepository(t *testing.T) {
+	db := setupTestDB(t)
+	defer func() { _ = db.Close() }()
+
+	userRepo := NewUserRepository(db)
+	rtRepo := NewRefreshTokenRepository(db)
+
+	user := &model.User{Username: "refresh_user"}
+	if err := userRepo.Create(user); err != nil {
+		t.Fatalf("Failed to create user: %v", err)
+	}
+
+	rt1 := &model.RefreshToken{
+		UserID:    user.ID,
+		TokenHash: "hash-1",
+		ExpiresAt: time.Now().Add(24 * time.Hour),
+		UserAgent: "test-agent",
+	}
+	if err := rtRepo.Create(rt1); err != nil {
+		t.Fatalf("Create failed: %v", err)
+	}
+	if rt1.FamilyID == "" {
+		t.Fatal("Expected FamilyID to be generated")
+	}
+
+	found, err := rtRepo.FindByTokenHash("hash-1")
+	if err != nil || found == nil {
+		t.Fatalf("FindByTokenHash failed: %v, found=%v", err, found)
+	}
+
+	// Rotate rt1 -> rt2
+	rt2 := &model.RefreshToken{
+		UserID:    user.ID,
+		TokenHash: "hash-2",
+		FamilyID:  rt1.FamilyID,
+		ExpiresAt: time.Now().Add(24 * time.Hour),
+		UserAgent: "test-agent",
+	}
+	if err := rtRepo.Rotate(rt1.ID, rt2); err != nil {
+		t.Fatalf("Rotate failed: %v", err)
+	}
+
+	// Re-rotating rt1 must return ErrRefreshTokenAlreadyUsed
+	rt3 := &model.RefreshToken{
+		UserID:    user.ID,
+		TokenHash: "hash-3",
+		FamilyID:  rt1.FamilyID,
+		ExpiresAt: time.Now().Add(24 * time.Hour),
+	}
+	if err := rtRepo.Rotate(rt1.ID, rt3); err != ErrRefreshTokenAlreadyUsed {
+		t.Fatalf("Expected ErrRefreshTokenAlreadyUsed, got %v", err)
+	}
+
+	// Revoke family must revoke rt2 as well
+	if err := rtRepo.RevokeFamily(rt1.FamilyID); err != nil {
+		t.Fatalf("RevokeFamily failed: %v", err)
+	}
+	found2, err := rtRepo.FindByTokenHash("hash-2")
+	if err != nil || found2 == nil || found2.RevokedAt == nil {
+		t.Fatalf("Expected hash-2 to be revoked, got %+v (err=%v)", found2, err)
 	}
 }

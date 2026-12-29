@@ -27,7 +27,7 @@ func isValidHexColor(c string) bool {
 		return false
 	}
 	for _, ch := range c[1:] {
-		if !((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f') || (ch >= 'A' && ch <= 'F')) {
+		if (ch < '0' || ch > '9') && (ch < 'a' || ch > 'f') && (ch < 'A' || ch > 'F') {
 			return false
 		}
 	}

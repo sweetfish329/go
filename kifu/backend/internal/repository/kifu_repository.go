@@ -134,7 +134,7 @@ func (r *KifuRepository) FindAllByUser(userID string) ([]*model.Kifu, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to find all user kifus: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	kifus := []*model.Kifu{}
 	for rows.Next() {
@@ -197,7 +197,7 @@ func (r *KifuRepository) FindAllPublicByUser(userID string) ([]*model.Kifu, erro
 	if err != nil {
 		return nil, fmt.Errorf("failed to find all public user kifus: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	kifus := []*model.Kifu{}
 	for rows.Next() {
@@ -397,7 +397,7 @@ func (r *KifuRepository) FindPublicSitemapEntries() ([]SitemapEntry, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to find public kifus for sitemap: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	entries := []SitemapEntry{}
 	for rows.Next() {

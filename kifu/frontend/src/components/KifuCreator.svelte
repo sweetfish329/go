@@ -350,12 +350,8 @@
         sgf_data: sgfStr
       };
 
-      const res = await fetch('/api/kifus', {
+      const res = await auth.fetchWithAuth('/api/kifus', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...auth.getHeaders()
-        },
         body: JSON.stringify(payload)
       });
 

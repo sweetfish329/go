@@ -609,21 +609,22 @@ func (h *KifuHandler) UpdateOgpImage(w http.ResponseWriter, r *http.Request) {
 	}
 
 	contentType := http.DetectContentType(imgData)
-	if contentType == "image/png" {
+	switch contentType {
+	case "image/png":
 		// Verify that it can be decoded as a valid PNG
 		if _, err := png.Decode(bytes.NewReader(imgData)); err != nil {
 			respondWithError(w, http.StatusBadRequest, "Invalid PNG image data: "+err.Error())
 			return
 		}
-	} else if contentType == "image/jpeg" {
+	case "image/jpeg":
 		// Verify that it can be decoded as a valid JPEG
 		if _, err := jpeg.Decode(bytes.NewReader(imgData)); err != nil {
 			respondWithError(w, http.StatusBadRequest, "Invalid JPEG image data: "+err.Error())
 			return
 		}
-	} else if contentType == "image/webp" {
+	case "image/webp":
 		// WebP is valid
-	} else {
+	default:
 		respondWithError(w, http.StatusBadRequest, "Invalid image format. Only PNG, JPEG, and WebP are allowed.")
 		return
 	}

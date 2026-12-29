@@ -45,7 +45,7 @@ func CompressToWebP(srcData []byte, maxWidth int) ([]byte, error) {
 		}
 	}
 
-	var finalImg image.Image = srcImg
+	finalImg := srcImg
 	if targetW != srcW || targetH != srcH {
 		dstImg := image.NewRGBA(image.Rect(0, 0, targetW, targetH))
 		draw.CatmullRom.Scale(dstImg, dstImg.Bounds(), srcImg, bounds, draw.Over, nil)
