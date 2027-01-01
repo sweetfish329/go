@@ -22,17 +22,20 @@ func NewOAuthRepository(db *sql.DB) *OAuthRepository {
 	return &OAuthRepository{db: db}
 }
 
-func getEncryptionKey() []byte {
+func getEncryptionKey() ([]byte, error) {
 	keyStr := os.Getenv("ENCRYPTION_KEY")
 	if keyStr == "" {
-		keyStr = "kifu-default-encryption-key-for-oauth"
+		return nil, fmt.Errorf("ENCRYPTION_KEY environment variable is not set")
 	}
 	hash := sha256.Sum256([]byte(keyStr))
-	return hash[:]
+	return hash[:], nil
 }
 
 func encrypt(text string) (string, error) {
-	key := getEncryptionKey()
+	key, err := getEncryptionKey()
+	if err != nil {
+		return "", err
+	}
 	block, err := aes.NewCipher(key)
 	if err != nil {
 		return "", err
@@ -53,7 +56,10 @@ func encrypt(text string) (string, error) {
 }
 
 func decrypt(cryptoText string) (string, error) {
-	key := getEncryptionKey()
+	key, err := getEncryptionKey()
+	if err != nil {
+		return "", err
+	}
 	ciphertext, err := base64.StdEncoding.DecodeString(cryptoText)
 	if err != nil {
 		return "", err
@@ -131,9 +137,10 @@ func (r *OAuthRepository) Save(s *model.OAuthSetting) error {
 	encryptedSecret := s.ClientSecret
 	if s.ClientSecret != "" {
 		enc, err := encrypt(s.ClientSecret)
-		if err == nil {
-			encryptedSecret = enc
+		if err != nil {
+			return fmt.Errorf("failed to encrypt oauth client secret: %w", err)
 		}
+		encryptedSecret = enc
 	}
 
 	query := `

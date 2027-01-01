@@ -37,7 +37,6 @@
         throw new Error(data.error || "ログインに失敗しました。");
       }
 
-      localStorage.setItem("admin_token", data.token);
       onLoginSuccess();
     } catch (err: any) {
       error = err.message;

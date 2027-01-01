@@ -1,13 +1,46 @@
 package handler
 
 import (
-	"encoding/json"
 	"net/http"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/sweetfish329/go/kifu/backend/internal/model"
 	"github.com/sweetfish329/go/kifu/backend/internal/repository"
+	"github.com/sweetfish329/go/kifu/backend/internal/sgf"
 )
+
+const (
+	maxReviewBodyBytes       = 256 * 1024
+	maxReviewerNameRunes     = 100
+	maxReviewCommentRunes    = 10000
+	maxReviewVariationsBytes = 50 * 1024
+)
+
+func validateReviewFields(reviewerName, comment, variations string) string {
+	if strings.TrimSpace(reviewerName) == "" {
+		return "reviewer_name is required"
+	}
+	if utf8.RuneCountInString(reviewerName) > maxReviewerNameRunes {
+		return "reviewer_name is too long"
+	}
+	if strings.TrimSpace(comment) == "" {
+		return "comment is required"
+	}
+	if utf8.RuneCountInString(comment) > maxReviewCommentRunes {
+		return "comment is too long"
+	}
+	if len(variations) > maxReviewVariationsBytes {
+		return "variations is too long"
+	}
+	if strings.TrimSpace(variations) != "" {
+		if _, err := sgf.Parse(variations); err != nil {
+			return "invalid variations SGF: " + err.Error()
+		}
+	}
+	return ""
+}
 
 type ReviewHandler struct {
 	repo     *repository.ReviewRepository
@@ -154,17 +187,13 @@ func (h *ReviewHandler) Create(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req CreateReviewRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeJSONLimited(w, r, &req, maxReviewBodyBytes); err != nil {
 		respondWithError(w, http.StatusBadRequest, "Invalid request payload")
 		return
 	}
 
-	if req.ReviewerName == "" {
-		respondWithError(w, http.StatusBadRequest, "reviewer_name is required")
-		return
-	}
-	if req.Comment == "" {
-		respondWithError(w, http.StatusBadRequest, "comment is required")
+	if msg := validateReviewFields(req.ReviewerName, req.Comment, req.Variations); msg != "" {
+		respondWithError(w, http.StatusBadRequest, msg)
 		return
 	}
 
@@ -216,29 +245,30 @@ func (h *ReviewHandler) CreateForShare(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req CreateReviewRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeJSONLimited(w, r, &req, maxReviewBodyBytes); err != nil {
 		respondWithError(w, http.StatusBadRequest, "Invalid request payload")
 		return
 	}
 
-	// Auto-fill reviewer name if logged in
+	// Auto-fill reviewer name if logged in as a regular user (never leak ADMIN_USERNAME)
 	reviewerName := req.ReviewerName
-	if loggedInUsername, exists := r.Context().Value(UsernameKey).(string); exists {
-		reviewerName = loggedInUsername
+	isAdmin, _ := r.Context().Value(IsAdminKey).(bool)
+	if !isAdmin {
+		if loggedInUsername, exists := r.Context().Value(UsernameKey).(string); exists {
+			reviewerName = loggedInUsername
+		}
 	}
 
-	if reviewerName == "" {
-		respondWithError(w, http.StatusBadRequest, "reviewer_name is required")
-		return
-	}
-	if req.Comment == "" {
-		respondWithError(w, http.StatusBadRequest, "comment is required")
+	if msg := validateReviewFields(reviewerName, req.Comment, req.Variations); msg != "" {
+		respondWithError(w, http.StatusBadRequest, msg)
 		return
 	}
 
 	var rUserID *string
-	if loggedInUID, exists := r.Context().Value(UserIDKey).(string); exists {
-		rUserID = &loggedInUID
+	if !isAdmin {
+		if loggedInUID, exists := r.Context().Value(UserIDKey).(string); exists {
+			rUserID = &loggedInUID
+		}
 	}
 
 	review := &model.Review{
@@ -278,7 +308,7 @@ func (h *ReviewHandler) Update(w http.ResponseWriter, r *http.Request) {
 		respondWithError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	if review == nil {
+	if review == nil || review.KifuID != kifuID {
 		respondWithError(w, http.StatusNotFound, "Review not found")
 		return
 	}
@@ -306,17 +336,13 @@ func (h *ReviewHandler) Update(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req UpdateReviewRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeJSONLimited(w, r, &req, maxReviewBodyBytes); err != nil {
 		respondWithError(w, http.StatusBadRequest, "Invalid request payload")
 		return
 	}
 
-	if req.ReviewerName == "" {
-		respondWithError(w, http.StatusBadRequest, "reviewer_name is required")
-		return
-	}
-	if req.Comment == "" {
-		respondWithError(w, http.StatusBadRequest, "comment is required")
+	if msg := validateReviewFields(req.ReviewerName, req.Comment, req.Variations); msg != "" {
+		respondWithError(w, http.StatusBadRequest, msg)
 		return
 	}
 
@@ -351,7 +377,7 @@ func (h *ReviewHandler) Delete(w http.ResponseWriter, r *http.Request) {
 		respondWithError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	if review == nil {
+	if review == nil || review.KifuID != kifuID {
 		respondWithError(w, http.StatusNotFound, "Review not found")
 		return
 	}
@@ -404,6 +430,10 @@ func (h *ReviewHandler) ListForPublic(w http.ResponseWriter, r *http.Request) {
 		respondWithError(w, http.StatusNotFound, "Kifu not found")
 		return
 	}
+	if kifu.IsPrivate {
+		respondWithError(w, http.StatusForbidden, "Forbidden")
+		return
+	}
 
 	reviews, err := h.repo.FindByKifuID(kifuID)
 	if err != nil {
@@ -431,50 +461,9 @@ func (h *ReviewHandler) CreateForPublic(w http.ResponseWriter, r *http.Request) 
 		respondWithError(w, http.StatusNotFound, "Kifu not found")
 		return
 	}
-	if !kifu.IsPrivate {
-		respondWithError(w, http.StatusForbidden, "Cannot add reviews to public kifu")
+	if kifu.IsPrivate {
+		respondWithError(w, http.StatusForbidden, "Forbidden")
 		return
 	}
-
-	var req CreateReviewRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		respondWithError(w, http.StatusBadRequest, "Invalid request payload")
-		return
-	}
-
-	reviewerName := req.ReviewerName
-	if loggedInUsername, exists := r.Context().Value(UsernameKey).(string); exists {
-		reviewerName = loggedInUsername
-	}
-
-	if reviewerName == "" {
-		respondWithError(w, http.StatusBadRequest, "reviewer_name is required")
-		return
-	}
-	if req.Comment == "" {
-		respondWithError(w, http.StatusBadRequest, "comment is required")
-		return
-	}
-
-	var rUserID *string
-	if loggedInUID, exists := r.Context().Value(UserIDKey).(string); exists {
-		rUserID = &loggedInUID
-	}
-
-	review := &model.Review{
-		KifuID:       kifuID,
-		UserID:       rUserID,
-		MoveNumber:   req.MoveNumber,
-		NodePath:     req.NodePath,
-		ReviewerName: reviewerName,
-		Comment:      req.Comment,
-		Variations:   req.Variations,
-	}
-
-	if err := h.repo.Save(review); err != nil {
-		respondWithError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-
-	respondWithJSON(w, http.StatusCreated, review)
+	respondWithError(w, http.StatusForbidden, "Cannot add reviews to public kifu")
 }

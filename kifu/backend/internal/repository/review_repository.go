@@ -91,7 +91,7 @@ func (r *ReviewRepository) Update(review *model.Review) error {
 	query := `
 	UPDATE reviews
 	SET reviewer_name = $1, comment = $2, variations = $3, user_id = $4, updated_at = CURRENT_TIMESTAMP
-	WHERE id = $5
+	WHERE id = $5 AND kifu_id = $6
 	RETURNING updated_at`
 
 	err := r.db.QueryRow(
@@ -101,6 +101,7 @@ func (r *ReviewRepository) Update(review *model.Review) error {
 		review.Variations,
 		review.UserID,
 		review.ID,
+		review.KifuID,
 	).Scan(&review.UpdatedAt)
 
 	if err != nil {

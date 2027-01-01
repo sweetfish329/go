@@ -2,15 +2,72 @@ package handler
 
 import (
 	"crypto/subtle"
-	"encoding/json"
+	"net"
 	"net/http"
 	"os"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/sweetfish329/go/kifu/backend/internal/model"
 	"github.com/sweetfish329/go/kifu/backend/internal/repository"
 )
+
+type loginAttemptEntry struct {
+	count   int
+	resetAt time.Time
+}
+
+var (
+	adminLoginLimiterMu sync.Mutex
+	adminLoginAttempts  = make(map[string]loginAttemptEntry)
+)
+
+const (
+	adminLoginMaxAttempts = 5
+	adminLoginWindow      = 5 * time.Minute
+)
+
+func clientIP(r *http.Request) string {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+	return host
+}
+
+func isAdminLoginRateLimited(ip string) bool {
+	adminLoginLimiterMu.Lock()
+	defer adminLoginLimiterMu.Unlock()
+	entry, ok := adminLoginAttempts[ip]
+	if !ok {
+		return false
+	}
+	if time.Now().After(entry.resetAt) {
+		delete(adminLoginAttempts, ip)
+		return false
+	}
+	return entry.count >= adminLoginMaxAttempts
+}
+
+func recordAdminLoginFailure(ip string) {
+	adminLoginLimiterMu.Lock()
+	defer adminLoginLimiterMu.Unlock()
+	now := time.Now()
+	entry, ok := adminLoginAttempts[ip]
+	if !ok || now.After(entry.resetAt) {
+		adminLoginAttempts[ip] = loginAttemptEntry{count: 1, resetAt: now.Add(adminLoginWindow)}
+		return
+	}
+	entry.count++
+	adminLoginAttempts[ip] = entry
+}
+
+func clearAdminLoginFailures(ip string) {
+	adminLoginLimiterMu.Lock()
+	defer adminLoginLimiterMu.Unlock()
+	delete(adminLoginAttempts, ip)
+}
 
 func subtleConstantTimeCompare(a, b string) int {
 	return subtle.ConstantTimeCompare([]byte(a), []byte(b))
@@ -51,26 +108,27 @@ func (h *AdminHandler) RegisterRoutes(mux *http.ServeMux) {
 }
 
 func (h *AdminHandler) Logout(w http.ResponseWriter, r *http.Request) {
-	secure := r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https" || os.Getenv("COOKIE_SECURE") == "true"
-	http.SetCookie(w, &http.Cookie{
-		Name:     "session_token",
-		Value:    "",
-		Path:     "/",
-		MaxAge:   -1,
-		Expires:  time.Unix(0, 0),
-		HttpOnly: true,
-		Secure:   secure,
-		SameSite: http.SameSiteLaxMode,
-	})
+	if tokenStr := extractToken(r); tokenStr != "" {
+		if claims, err := ValidateToken(tokenStr); err == nil {
+			revokeAdminToken(claims)
+		}
+	}
+	clearAuthCookies(w, r)
 	respondWithJSON(w, http.StatusOK, map[string]string{"result": "success"})
 }
 
 func (h *AdminHandler) Login(w http.ResponseWriter, r *http.Request) {
+	ip := clientIP(r)
+	if isAdminLoginRateLimited(ip) {
+		respondWithError(w, http.StatusTooManyRequests, "Too many failed login attempts. Please try again later.")
+		return
+	}
+
 	// Add simple delay to mitigate brute force
 	time.Sleep(500 * time.Millisecond)
 
 	var req AdminLoginRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeJSONLimited(w, r, &req, 4*1024); err != nil {
 		respondWithError(w, http.StatusBadRequest, "Invalid request payload")
 		return
 	}
@@ -88,9 +146,11 @@ func (h *AdminHandler) Login(w http.ResponseWriter, r *http.Request) {
 	passwordMatch := subtleConstantTimeCompare(req.Password, adminPass)
 
 	if usernameMatch != 1 || passwordMatch != 1 {
+		recordAdminLoginFailure(ip)
 		respondWithError(w, http.StatusUnauthorized, "Invalid admin credentials")
 		return
 	}
+	clearAdminLoginFailures(ip)
 
 	// Generate a dynamic and unique UserID using UUIDv7
 	uID, err := uuid.NewV7()
@@ -108,7 +168,7 @@ func (h *AdminHandler) Login(w http.ResponseWriter, r *http.Request) {
 
 	setSessionCookie(w, r, token, AdminTokenTTL)
 
-	respondWithJSON(w, http.StatusOK, AdminLoginResponse{Token: token})
+	respondWithJSON(w, http.StatusOK, map[string]string{"result": "success"})
 }
 
 func (h *AdminHandler) GetOAuthSettings(w http.ResponseWriter, r *http.Request) {
@@ -117,19 +177,38 @@ func (h *AdminHandler) GetOAuthSettings(w http.ResponseWriter, r *http.Request) 
 		respondWithError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	respondWithJSON(w, http.StatusOK, settings)
+	sanitized := make([]*model.OAuthSetting, 0, len(settings))
+	for _, s := range settings {
+		cp := *s
+		cp.ClientSecret = ""
+		sanitized = append(sanitized, &cp)
+	}
+	respondWithJSON(w, http.StatusOK, sanitized)
 }
 
 func (h *AdminHandler) SaveOAuthSettings(w http.ResponseWriter, r *http.Request) {
 	var req model.OAuthSetting
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeJSONLimited(w, r, &req, 16*1024); err != nil {
 		respondWithError(w, http.StatusBadRequest, "Invalid request payload")
 		return
 	}
 
-	if req.Provider == "" || req.ClientID == "" || req.ClientSecret == "" {
-		respondWithError(w, http.StatusBadRequest, "All oauth setting fields are required")
+	if req.Provider == "" || req.ClientID == "" {
+		respondWithError(w, http.StatusBadRequest, "Provider and client_id are required")
 		return
+	}
+
+	if req.ClientSecret == "" {
+		existing, err := h.oauthRepo.FindByProvider(req.Provider)
+		if err != nil {
+			respondWithError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		if existing == nil || existing.ClientSecret == "" {
+			respondWithError(w, http.StatusBadRequest, "All oauth setting fields are required")
+			return
+		}
+		req.ClientSecret = existing.ClientSecret
 	}
 
 	if req.RedirectURL == "" {
@@ -141,6 +220,7 @@ func (h *AdminHandler) SaveOAuthSettings(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
+	req.ClientSecret = ""
 	respondWithJSON(w, http.StatusOK, req)
 }
 
@@ -155,7 +235,7 @@ func (h *AdminHandler) GetSiteSettings(w http.ResponseWriter, r *http.Request) {
 
 func (h *AdminHandler) SaveSiteSettings(w http.ResponseWriter, r *http.Request) {
 	var req map[string]string
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeJSONLimited(w, r, &req, 256*1024); err != nil {
 		respondWithError(w, http.StatusBadRequest, "Invalid request payload")
 		return
 	}

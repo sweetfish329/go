@@ -26,15 +26,76 @@ type Metadata struct {
 	Result      string  `json:"result"`
 }
 
+const (
+	MaxSGFBytes        = 2 * 1024 * 1024
+	MaxSGFNestingDepth = 64
+	MaxSGFNodes        = 5000
+	MaxBoardSize       = 19
+)
+
+func validateSGFStructure(s string) error {
+	if len(s) > MaxSGFBytes {
+		return fmt.Errorf("SGF content exceeds maximum size of %d bytes", MaxSGFBytes)
+	}
+	depth := 0
+	nodes := 0
+	inValue := false
+	escaped := false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if inValue {
+			if escaped {
+				escaped = false
+				continue
+			}
+			switch c {
+			case '\\':
+				escaped = true
+			case ']':
+				inValue = false
+			}
+			continue
+		}
+		switch c {
+		case '[':
+			inValue = true
+		case '(':
+			depth++
+			if depth > MaxSGFNestingDepth {
+				return fmt.Errorf("SGF variation nesting depth exceeds limit (%d)", MaxSGFNestingDepth)
+			}
+		case ')':
+			depth--
+			if depth < 0 {
+				return errors.New("unbalanced closing parenthesis in SGF")
+			}
+		case ';':
+			nodes++
+			if nodes > MaxSGFNodes {
+				return fmt.Errorf("SGF node count exceeds limit (%d)", MaxSGFNodes)
+			}
+		}
+	}
+	return nil
+}
+
 // Parse parses an SGF string and returns the root Node of the game tree.
 func Parse(sgfStr string) (*Node, error) {
 	sgfStr = strings.TrimSpace(sgfStr)
 	if sgfStr == "" {
 		return nil, errors.New("empty SGF content")
 	}
+	if err := validateSGFStructure(sgfStr); err != nil {
+		return nil, err
+	}
 	root, err := libsgf.LoadSGF(sgfStr)
 	if err != nil {
 		return nil, err
+	}
+	if w, h := root.RootBoardSize(); w != 0 || h != 0 {
+		if w < 1 || w > MaxBoardSize || h < 1 || h > MaxBoardSize || w != h {
+			return nil, fmt.Errorf("unsupported board size: %dx%d", w, h)
+		}
 	}
 	return root, nil
 }

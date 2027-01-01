@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
@@ -8,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"os"
 	"time"
@@ -287,14 +289,18 @@ func (h *AuthHandler) OAuth2Callback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Exchange using PKCE verifier
-	token, err := config.Exchange(r.Context(), code, oauth2.SetAuthURLParam("code_verifier", verifier))
+	// Exchange using PKCE verifier with bounded timeout
+	oauthCtx, cancelOAuth := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancelOAuth()
+	oauthCtx = context.WithValue(oauthCtx, oauth2.HTTPClient, &http.Client{Timeout: 10 * time.Second})
+
+	token, err := config.Exchange(oauthCtx, code, oauth2.SetAuthURLParam("code_verifier", verifier))
 	if err != nil {
 		respondWithError(w, http.StatusInternalServerError, "Failed to exchange token: "+err.Error())
 		return
 	}
 
-	client := config.Client(r.Context(), token)
+	client := config.Client(oauthCtx, token)
 	userInfoURL := getUserInfoURL(provider)
 	resp, err := client.Get(userInfoURL)
 	if err != nil {
@@ -394,6 +400,15 @@ func (h *AuthHandler) OAuth2Callback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Revoke any previous browser refresh token family before issuing a new session
+	if prevCookie, err := r.Cookie(refreshCookieName); err == nil && prevCookie.Value != "" {
+		if prevRT, err := h.refreshTokenRepo.FindByTokenHash(HashRefreshToken(prevCookie.Value)); err == nil && prevRT != nil {
+			if err := h.refreshTokenRepo.RevokeFamily(prevRT.FamilyID); err != nil {
+				log.Printf("Warning: failed to revoke previous refresh token family: %v", err)
+			}
+		}
+	}
+
 	// Best-effort cleanup of expired tokens
 	_ = h.refreshTokenRepo.DeleteExpired(time.Now())
 
@@ -462,15 +477,8 @@ func (h *AuthHandler) getRedirectURL(provider string, r *http.Request) string {
 			externalURL = externalURL[:len(externalURL)-1]
 		}
 	} else {
-		// Auto-resolve base URL from request
-		scheme := "http"
-		if r.TLS != nil {
-			scheme = "https"
-		}
-		if proto := r.Header.Get("X-Forwarded-Proto"); proto != "" {
-			scheme = proto
-		}
-		host := r.Host
+		// Auto-resolve base URL from request with validated scheme
+		scheme, host := resolveSchemeAndHost(r)
 		externalURL = fmt.Sprintf("%s://%s", scheme, host)
 	}
 
@@ -516,14 +524,20 @@ func (h *AuthHandler) Refresh(w http.ResponseWriter, r *http.Request) {
 
 	// Reuse detection: revoked token presented again -> revoke entire token family
 	if rt.RevokedAt != nil {
-		_ = h.refreshTokenRepo.RevokeFamily(rt.FamilyID)
+		if err := h.refreshTokenRepo.RevokeFamily(rt.FamilyID); err != nil {
+			log.Printf("Error: failed to revoke reused refresh token family %s: %v", rt.FamilyID, err)
+			respondWithError(w, http.StatusInternalServerError, "Failed to revoke token family")
+			return
+		}
 		clearAuthCookies(w, r)
 		respondWithError(w, http.StatusUnauthorized, "Refresh token has been revoked")
 		return
 	}
 
 	if time.Now().After(rt.ExpiresAt) {
-		_ = h.refreshTokenRepo.RevokeByTokenHash(tokenHash)
+		if err := h.refreshTokenRepo.RevokeByTokenHash(tokenHash); err != nil {
+			log.Printf("Warning: failed to revoke expired refresh token: %v", err)
+		}
 		clearAuthCookies(w, r)
 		respondWithError(w, http.StatusUnauthorized, "Refresh token expired")
 		return
@@ -535,7 +549,9 @@ func (h *AuthHandler) Refresh(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if user == nil {
-		_ = h.refreshTokenRepo.RevokeFamily(rt.FamilyID)
+		if err := h.refreshTokenRepo.RevokeFamily(rt.FamilyID); err != nil {
+			log.Printf("Warning: failed to revoke refresh token family for deleted user: %v", err)
+		}
 		clearAuthCookies(w, r)
 		respondWithError(w, http.StatusUnauthorized, "User not found")
 		return
@@ -587,7 +603,9 @@ func (h *AuthHandler) Refresh(w http.ResponseWriter, r *http.Request) {
 
 func (h *AuthHandler) Logout(w http.ResponseWriter, r *http.Request) {
 	if cookie, err := r.Cookie(refreshCookieName); err == nil && cookie.Value != "" {
-		_ = h.refreshTokenRepo.RevokeByTokenHash(HashRefreshToken(cookie.Value))
+		if err := h.refreshTokenRepo.RevokeByTokenHash(HashRefreshToken(cookie.Value)); err != nil {
+			log.Printf("Warning: failed to revoke refresh token on logout: %v", err)
+		}
 	}
 
 	clearAuthCookies(w, r)

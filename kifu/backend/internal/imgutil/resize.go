@@ -55,30 +55,62 @@ func CompressToWebP(srcData []byte, maxWidth int) ([]byte, error) {
 	return EncodeToWebP(finalImg)
 }
 
+const (
+	maxImageDimension = 4096
+	maxImagePixels    = 16 * 1024 * 1024
+)
+
+func checkImageBounds(w, h int) error {
+	if w <= 0 || h <= 0 || w > maxImageDimension || h > maxImageDimension || int64(w)*int64(h) > maxImagePixels {
+		return fmt.Errorf("image dimensions exceed allowed limits: %dx%d", w, h)
+	}
+	return nil
+}
+
 func decodeImage(srcData []byte) (image.Image, error) {
-	reader := bytes.NewReader(srcData)
 	contentType := detectContentType(srcData)
 	switch contentType {
 	case "image/png":
-		img, err := png.Decode(reader)
+		cfg, err := png.DecodeConfig(bytes.NewReader(srcData))
+		if err != nil {
+			return nil, fmt.Errorf("failed to decode png config: %w", err)
+		}
+		if err := checkImageBounds(cfg.Width, cfg.Height); err != nil {
+			return nil, err
+		}
+		img, err := png.Decode(bytes.NewReader(srcData))
 		if err != nil {
 			return nil, fmt.Errorf("failed to decode png: %w", err)
 		}
 		return img, nil
 	case "image/jpeg":
-		img, err := jpeg.Decode(reader)
+		cfg, err := jpeg.DecodeConfig(bytes.NewReader(srcData))
+		if err != nil {
+			return nil, fmt.Errorf("failed to decode jpeg config: %w", err)
+		}
+		if err := checkImageBounds(cfg.Width, cfg.Height); err != nil {
+			return nil, err
+		}
+		img, err := jpeg.Decode(bytes.NewReader(srcData))
 		if err != nil {
 			return nil, fmt.Errorf("failed to decode jpeg: %w", err)
 		}
 		return img, nil
 	case "image/webp":
-		img, err := nativewebp.Decode(reader)
+		img, err := nativewebp.Decode(bytes.NewReader(srcData))
 		if err != nil {
 			return nil, fmt.Errorf("failed to decode webp: %w", err)
 		}
 		return img, nil
 	default:
-		img, _, err := image.Decode(reader)
+		cfg, _, err := image.DecodeConfig(bytes.NewReader(srcData))
+		if err != nil {
+			return nil, fmt.Errorf("failed to decode image config: %w", err)
+		}
+		if err := checkImageBounds(cfg.Width, cfg.Height); err != nil {
+			return nil, err
+		}
+		img, _, err := image.Decode(bytes.NewReader(srcData))
 		if err != nil {
 			return nil, fmt.Errorf("failed to decode image: %w", err)
 		}

@@ -44,11 +44,10 @@
 
   async function fetchSettings() {
     loading = true;
-    const token = localStorage.getItem("admin_token");
 
     try {
       const res = await fetch("/api/admin/oauth-settings", {
-        headers: { "Authorization": `Bearer ${token}` }
+        credentials: "include"
       });
 
       if (res.status === 401 || res.status === 403) {
@@ -78,15 +77,13 @@
 
   async function handleSave(provider: string) {
     saving = true;
-    const token = localStorage.getItem("admin_token");
     // Populate computed redirect_url before saving
     settings[provider].redirect_url = computedRedirectUrl(provider);
     const data = settings[provider];
 
     // Extract csrf_token cookie value
     const headers: Record<string, string> = {
-      "Content-Type": "application/json",
-      "Authorization": `Bearer ${token}`
+      "Content-Type": "application/json"
     };
     if (typeof document !== "undefined") {
       const match = document.cookie.match(/(?:^|; )csrf_token=([^;]*)/);
@@ -151,12 +148,10 @@
 
   async function handleSaveSiteSettings() {
     saving = true;
-    const token = localStorage.getItem("admin_token");
 
     // Extract csrf_token cookie value
     const headers: Record<string, string> = {
-      "Content-Type": "application/json",
-      "Authorization": `Bearer ${token}`
+      "Content-Type": "application/json"
     };
     if (typeof document !== "undefined") {
       const match = document.cookie.match(/(?:^|; )csrf_token=([^;]*)/);
@@ -195,27 +190,24 @@
   }
 
   async function handleLogout() {
-    const token = localStorage.getItem("admin_token");
-    if (token) {
-      // Extract csrf_token cookie value
-      const headers: Record<string, string> = { "Authorization": `Bearer ${token}` };
-      if (typeof document !== "undefined") {
-        const match = document.cookie.match(/(?:^|; )csrf_token=([^;]*)/);
-        if (match && match[1]) {
-          headers["X-CSRF-Token"] = decodeURIComponent(match[1]);
-        }
-      }
-
-      try {
-        await fetch("/api/admin/logout", {
-          method: "POST",
-          headers
-        });
-      } catch (err) {
-        console.error("管理者ログアウトに失敗しました", err);
+    // Extract csrf_token cookie value
+    const headers: Record<string, string> = {};
+    if (typeof document !== "undefined") {
+      const match = document.cookie.match(/(?:^|; )csrf_token=([^;]*)/);
+      if (match && match[1]) {
+        headers["X-CSRF-Token"] = decodeURIComponent(match[1]);
       }
     }
-    localStorage.removeItem("admin_token");
+
+    try {
+      await fetch("/api/admin/logout", {
+        method: "POST",
+        headers,
+        credentials: "include"
+      });
+    } catch (err) {
+      console.error("管理者ログアウトに失敗しました", err);
+    }
     onLogout();
   }
 </script>
@@ -371,7 +363,7 @@
 
                 <!-- Client Secret Input -->
                 <div class="input-field col s12" style="margin-bottom: 20px;">
-                  <input id="{provider}_client_secret" type="password" class="nm-input" bind:value={settings[provider].client_secret} placeholder="クライアントシークレット (Client Secret)" style="margin-bottom: 0;" />
+                  <input id="{provider}_client_secret" type="password" class="nm-input" bind:value={settings[provider].client_secret} placeholder="変更する場合のみ入力（空欄なら既存の値を維持）" style="margin-bottom: 0;" />
                   <label for="{provider}_client_secret" class="active font-sans">クライアント シークレット</label>
                 </div>
 

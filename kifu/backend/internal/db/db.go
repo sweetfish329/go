@@ -26,9 +26,10 @@ func InitDB() (*sql.DB, error) {
 	var db *sql.DB
 	var err error
 
+	dsn := dbPath + "?_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)"
 	// SQLite usually starts instantly, but retrying is harmless
 	for i := 0; i < 5; i++ {
-		db, err = sql.Open("sqlite", dbPath)
+		db, err = sql.Open("sqlite", dsn)
 		if err == nil {
 			err = db.Ping()
 			if err == nil {

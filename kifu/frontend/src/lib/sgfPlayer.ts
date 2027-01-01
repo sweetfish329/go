@@ -34,12 +34,18 @@ interface SabakiRawNode {
   parentId: NodeId | null;
 }
 
+const MAX_SGF_DEPTH = 64;
+
 // Convert Sabaki's SGF Node to our internal SgfNode structure (with parent pointers)
 function convertSabakiNode(
   sabakiNode: SabakiParseNode,
   parent: SgfNode | null = null,
   nodeMap?: Map<NodeId, SgfNode>,
+  depth: number = 0,
 ): SgfNode {
+  if (depth > MAX_SGF_DEPTH) {
+    throw new Error(`SGF variation depth exceeds limit (${MAX_SGF_DEPTH})`);
+  }
   const node: SgfNode = {
     id: sabakiNode.id,
     properties: sabakiNode.data || {},
@@ -53,7 +59,7 @@ function convertSabakiNode(
 
   if (sabakiNode.children && sabakiNode.children.length > 0) {
     node.children = sabakiNode.children.map((child: SabakiParseNode) =>
-      convertSabakiNode(child, node, nodeMap),
+      convertSabakiNode(child, node, nodeMap, depth + 1),
     );
   }
 
@@ -61,7 +67,14 @@ function convertSabakiNode(
 }
 
 // Convert our SgfNode back to Sabaki Sgf node structure for serialization
-function convertToSabakiNode(node: SgfNode, idCounter = { val: 1 }): SabakiRawNode {
+function convertToSabakiNode(
+  node: SgfNode,
+  idCounter = { val: 1 },
+  depth: number = 0,
+): SabakiRawNode {
+  if (depth > MAX_SGF_DEPTH) {
+    throw new Error(`SGF variation depth exceeds limit (${MAX_SGF_DEPTH})`);
+  }
   const currentId = node.id !== undefined ? node.id : idCounter.val++;
   const sabakiNode: SabakiRawNode = {
     id: currentId,
@@ -71,7 +84,7 @@ function convertToSabakiNode(node: SgfNode, idCounter = { val: 1 }): SabakiRawNo
   };
 
   sabakiNode.children = node.children.map((child) => {
-    const childNode = convertToSabakiNode(child, idCounter);
+    const childNode = convertToSabakiNode(child, idCounter, depth + 1);
     childNode.parentId = currentId;
     return childNode;
   });

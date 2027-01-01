@@ -128,12 +128,15 @@ export interface CoordsResult {
 }
 
 // Convert SGF coordinate (e.g. "pd") to index [x, y]
-export function sgfToCoords(sgfStr: string): CoordsResult {
-  if (!sgfStr || sgfStr === "" || sgfStr === "tt") {
+export function sgfToCoords(sgfStr: string, size: number = 19): CoordsResult {
+  if (!sgfStr || sgfStr.length < 2 || sgfStr === "tt") {
     return { pass: true };
   }
   const x = sgfStr.charCodeAt(0) - 97;
   const y = sgfStr.charCodeAt(1) - 97;
+  if (!Number.isInteger(x) || !Number.isInteger(y) || x < 0 || y < 0 || x >= size || y >= size) {
+    return { pass: true };
+  }
   return { x, y, pass: false };
 }
 

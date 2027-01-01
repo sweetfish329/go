@@ -7,16 +7,16 @@ services:
       dockerfile: kifu/backend/Containerfile
     container_name: kifu-backend
     ports:
-      - "8822:8080"
+      - "127.0.0.1:8822:8080"
     environment:
       PORT: 8080
       DB_PATH: /data/kifu.db
-      JWT_SECRET: kifu-secret-key-1234
-      ALLOWED_ORIGIN: http://localhost:8822
-      ADMIN_USERNAME: Admin
-      ADMIN_PASSWORD: admin-secure-password-here
-      ENCRYPTION_KEY: kifu-default-encryption-key-for-oauth
-      COOKIE_SECURE: "false"
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET must be set}
+      ALLOWED_ORIGIN: ${ALLOWED_ORIGIN:-http://localhost:8822}
+      ADMIN_USERNAME: ${ADMIN_USERNAME:-Admin}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?ADMIN_PASSWORD must be set}
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY:?ENCRYPTION_KEY must be set}
+      COOKIE_SECURE: ${COOKIE_SECURE:-false}
     volumes:
       - kifu-db-data:/data
 

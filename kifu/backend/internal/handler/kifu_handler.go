@@ -12,11 +12,13 @@ import (
 	"image/png"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/HugoSmits86/nativewebp"
 	"github.com/sweetfish329/go/kifu/backend/internal/imgutil"
 	"github.com/sweetfish329/go/kifu/backend/internal/model"
 	"github.com/sweetfish329/go/kifu/backend/internal/repository"
@@ -491,6 +493,14 @@ func (h *KifuHandler) UpdateMetadata(w http.ResponseWriter, r *http.Request) {
 	respondWithJSON(w, http.StatusOK, kifu)
 }
 
+func sanitizePublicKifu(k *model.Kifu) {
+	if k == nil {
+		return
+	}
+	k.ShareToken = nil
+	k.ShareExpiresAt = nil
+}
+
 func (h *KifuHandler) ListPublic(w http.ResponseWriter, r *http.Request) {
 	userID := r.PathValue("userId")
 	if userID == "" {
@@ -502,6 +512,9 @@ func (h *KifuHandler) ListPublic(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		respondWithError(w, http.StatusInternalServerError, err.Error())
 		return
+	}
+	for _, k := range kifus {
+		sanitizePublicKifu(k)
 	}
 	respondWithJSON(w, http.StatusOK, kifus)
 }
@@ -529,6 +542,7 @@ func (h *KifuHandler) GetPublicKifu(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	sanitizePublicKifu(kifu)
 	respondWithJSON(w, http.StatusOK, kifu)
 }
 
@@ -556,13 +570,13 @@ func (h *KifuHandler) GetSharedOgImage(w http.ResponseWriter, r *http.Request) {
 	if err == nil && len(imgData) > 0 {
 		w.Header().Set("Content-Type", http.DetectContentType(imgData))
 		w.Header().Set("Content-Length", strconv.Itoa(len(imgData)))
-		w.Header().Set("Cache-Control", "public, max-age=86400") // Cache for 1 day
+		w.Header().Set("Cache-Control", "private, max-age=300")
 		_, _ = w.Write(imgData)
 		return
 	}
 
 	// Fallback to auto generation
-	h.serveGeneratedOgImage(w, kifu)
+	h.serveGeneratedOgImage(w, kifu, "private, max-age=300")
 }
 
 // UpdateOgpImage receives OGP image from client and saves it in database
@@ -608,22 +622,52 @@ func (h *KifuHandler) UpdateOgpImage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	const (
+		maxImageDimension = 4096
+		maxImagePixels    = 16 * 1024 * 1024
+	)
 	contentType := http.DetectContentType(imgData)
 	switch contentType {
 	case "image/png":
+		cfg, err := png.DecodeConfig(bytes.NewReader(imgData))
+		if err != nil {
+			respondWithError(w, http.StatusBadRequest, "Invalid PNG image data: "+err.Error())
+			return
+		}
+		if cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > maxImageDimension || cfg.Height > maxImageDimension || int64(cfg.Width)*int64(cfg.Height) > maxImagePixels {
+			respondWithError(w, http.StatusBadRequest, "Image dimensions exceed allowed limits")
+			return
+		}
 		// Verify that it can be decoded as a valid PNG
 		if _, err := png.Decode(bytes.NewReader(imgData)); err != nil {
 			respondWithError(w, http.StatusBadRequest, "Invalid PNG image data: "+err.Error())
 			return
 		}
 	case "image/jpeg":
+		cfg, err := jpeg.DecodeConfig(bytes.NewReader(imgData))
+		if err != nil {
+			respondWithError(w, http.StatusBadRequest, "Invalid JPEG image data: "+err.Error())
+			return
+		}
+		if cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > maxImageDimension || cfg.Height > maxImageDimension || int64(cfg.Width)*int64(cfg.Height) > maxImagePixels {
+			respondWithError(w, http.StatusBadRequest, "Image dimensions exceed allowed limits")
+			return
+		}
 		// Verify that it can be decoded as a valid JPEG
 		if _, err := jpeg.Decode(bytes.NewReader(imgData)); err != nil {
 			respondWithError(w, http.StatusBadRequest, "Invalid JPEG image data: "+err.Error())
 			return
 		}
 	case "image/webp":
-		// WebP is valid
+		cfg, err := nativewebp.DecodeConfig(bytes.NewReader(imgData))
+		if err != nil {
+			respondWithError(w, http.StatusBadRequest, "Invalid WebP image data: "+err.Error())
+			return
+		}
+		if cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > maxImageDimension || cfg.Height > maxImageDimension || int64(cfg.Width)*int64(cfg.Height) > maxImagePixels {
+			respondWithError(w, http.StatusBadRequest, "Image dimensions exceed allowed limits")
+			return
+		}
 	default:
 		respondWithError(w, http.StatusBadRequest, "Invalid image format. Only PNG, JPEG, and WebP are allowed.")
 		return
@@ -676,13 +720,13 @@ func (h *KifuHandler) GetOgImage(w http.ResponseWriter, r *http.Request) {
 	if err == nil && len(imgData) > 0 {
 		w.Header().Set("Content-Type", http.DetectContentType(imgData))
 		w.Header().Set("Content-Length", strconv.Itoa(len(imgData)))
-		w.Header().Set("Cache-Control", "public, max-age=86400") // Cache for 1 day
+		w.Header().Set("Cache-Control", "private, no-store")
 		_, _ = w.Write(imgData)
 		return
 	}
 
 	// Fallback to auto generation
-	h.serveGeneratedOgImage(w, kifu)
+	h.serveGeneratedOgImage(w, kifu, "private, no-store")
 }
 
 // GetPublicKifuOgImage retrieves and returns OGP PNG image for public kifu
@@ -705,16 +749,16 @@ func (h *KifuHandler) GetPublicKifuOgImage(w http.ResponseWriter, r *http.Reques
 	if err == nil && len(imgData) > 0 {
 		w.Header().Set("Content-Type", http.DetectContentType(imgData))
 		w.Header().Set("Content-Length", strconv.Itoa(len(imgData)))
-		w.Header().Set("Cache-Control", "public, max-age=86400") // Cache for 1 day
+		w.Header().Set("Cache-Control", "public, max-age=300")
 		_, _ = w.Write(imgData)
 		return
 	}
 
 	// Fallback to auto generation
-	h.serveGeneratedOgImage(w, kifu)
+	h.serveGeneratedOgImage(w, kifu, "public, max-age=300")
 }
 
-func (h *KifuHandler) serveGeneratedOgImage(w http.ResponseWriter, kifu *model.Kifu) {
+func (h *KifuHandler) serveGeneratedOgImage(w http.ResponseWriter, kifu *model.Kifu, cacheControl string) {
 	rootNode, err := sgf.Parse(kifu.SgfData)
 	if err != nil {
 		respondWithError(w, http.StatusInternalServerError, "Failed to parse SGF: "+err.Error())
@@ -736,7 +780,7 @@ func (h *KifuHandler) serveGeneratedOgImage(w http.ResponseWriter, kifu *model.K
 	pngData := buf.Bytes()
 	w.Header().Set("Content-Type", "image/png")
 	w.Header().Set("Content-Length", strconv.Itoa(len(pngData)))
-	w.Header().Set("Cache-Control", "public, max-age=86400") // Cache for 1 day
+	w.Header().Set("Cache-Control", cacheControl)
 	_, _ = w.Write(pngData)
 }
 
@@ -745,10 +789,14 @@ func resolveSchemeAndHost(r *http.Request) (string, string) {
 	if r.TLS != nil {
 		scheme = "https"
 	}
-	if proto := r.Header.Get("X-Forwarded-Proto"); proto != "" {
+	if proto := strings.ToLower(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto"))); proto == "http" || proto == "https" {
 		scheme = proto
 	}
 	return scheme, r.Host
+}
+
+func escapePathSegment(s string) string {
+	return html.EscapeString(url.PathEscape(s))
 }
 
 func BuildKifuOgpMeta(kifu *model.Kifu, userId string, kifuId string, scheme string, host string, escapedTabName string) string {
@@ -771,14 +819,22 @@ func BuildKifuOgpMeta(kifu *model.Kifu, userId string, kifuId string, scheme str
 		robotsTag = `<meta name="robots" content="index, follow" />`
 	}
 
+	safeScheme := "http"
+	if scheme == "https" {
+		safeScheme = "https"
+	}
+	safeHost := html.EscapeString(host)
+	safeUserId := escapePathSegment(userId)
+	safeKifuId := escapePathSegment(kifuId)
+
 	ogImageUrl := ""
-	if kifu.ShareToken != nil && *kifu.ShareToken != "" {
-		ogImageUrl = fmt.Sprintf("%s://%s/api/share/%s/og-image?t=%d", scheme, html.EscapeString(host), *kifu.ShareToken, kifu.UpdatedAt.Unix())
-	} else if !kifu.IsPrivate {
-		ogImageUrl = fmt.Sprintf("%s://%s/api/u/%s/kifus/%s/og-image?t=%d", scheme, html.EscapeString(host), userId, kifuId, kifu.UpdatedAt.Unix())
+	if !kifu.IsPrivate {
+		ogImageUrl = fmt.Sprintf("%s://%s/api/u/%s/kifus/%s/og-image?t=%d", safeScheme, safeHost, safeUserId, safeKifuId, kifu.UpdatedAt.Unix())
+	} else if kifu.ShareToken != nil && *kifu.ShareToken != "" {
+		ogImageUrl = fmt.Sprintf("%s://%s/api/share/%s/og-image?t=%d", safeScheme, safeHost, escapePathSegment(*kifu.ShareToken), kifu.UpdatedAt.Unix())
 	}
 
-	ogUrl := fmt.Sprintf("%s://%s/u/%s/%s", scheme, html.EscapeString(host), userId, kifuId)
+	ogUrl := fmt.Sprintf("%s://%s/u/%s/%s", safeScheme, safeHost, safeUserId, safeKifuId)
 
 	canonicalTag := ""
 	if !kifu.IsPrivate {
@@ -821,8 +877,13 @@ func BuildSharedKifuOgpMeta(kifu *model.Kifu, shareToken string, scheme string, 
 		description += fmt.Sprintf(" (結果: %s)", escapedResult)
 	}
 
-	ogImageUrl := fmt.Sprintf("%s://%s/api/share/%s/og-image?t=%d", scheme, html.EscapeString(host), shareToken, kifu.UpdatedAt.Unix())
-	ogUrl := fmt.Sprintf("%s://%s/?share=%s", scheme, html.EscapeString(host), shareToken)
+	safeScheme := "http"
+	if scheme == "https" {
+		safeScheme = "https"
+	}
+	safeHost := html.EscapeString(host)
+	ogImageUrl := fmt.Sprintf("%s://%s/api/share/%s/og-image?t=%d", safeScheme, safeHost, escapePathSegment(shareToken), kifu.UpdatedAt.Unix())
+	ogUrl := fmt.Sprintf("%s://%s/?share=%s", safeScheme, safeHost, html.EscapeString(url.QueryEscape(shareToken)))
 
 	return fmt.Sprintf(`
 	<meta name="robots" content="noindex, nofollow" />
@@ -971,8 +1032,9 @@ func (h *KifuHandler) RootHandler(w http.ResponseWriter, r *http.Request) {
 		}
 	} else if userId != "" {
 		scheme, host := resolveSchemeAndHost(r)
-		ogUrl := fmt.Sprintf("%s://%s/u/%s", scheme, html.EscapeString(host), userId)
-		ogImageUrl := fmt.Sprintf("%s://%s/ogp-default.png", scheme, html.EscapeString(host))
+		safeHost := html.EscapeString(host)
+		ogUrl := fmt.Sprintf("%s://%s/u/%s", scheme, safeHost, escapePathSegment(userId))
+		ogImageUrl := fmt.Sprintf("%s://%s/ogp-default.png", scheme, safeHost)
 		ogpMeta = BuildUserListOgpMeta(escapedTabName, ogUrl, ogImageUrl)
 	} else {
 		// Fallback to share token if any
@@ -1076,6 +1138,7 @@ func (h *KifuHandler) GetRandomPublic(w http.ResponseWriter, r *http.Request) {
 		respondWithError(w, http.StatusNotFound, "No public kifus found")
 		return
 	}
+	sanitizePublicKifu(kifu)
 	respondWithJSON(w, http.StatusOK, kifu)
 }
 
@@ -1115,13 +1178,13 @@ func (h *KifuHandler) GetThumbnail(w http.ResponseWriter, r *http.Request) {
 		contentType := http.DetectContentType(imgData)
 		w.Header().Set("Content-Type", contentType)
 		w.Header().Set("Content-Length", strconv.Itoa(len(imgData)))
-		w.Header().Set("Cache-Control", "public, max-age=86400") // Cache for 1 day
+		w.Header().Set("Cache-Control", "private, no-store")
 		_, _ = w.Write(imgData)
 		return
 	}
 
 	// Fallback to auto generation
-	h.serveGeneratedThumbnail(w, kifu)
+	h.serveGeneratedThumbnail(w, kifu, "private, no-store")
 }
 
 // GetSharedThumbnail retrieves and returns thumbnail image for shared kifu
@@ -1149,13 +1212,13 @@ func (h *KifuHandler) GetSharedThumbnail(w http.ResponseWriter, r *http.Request)
 		contentType := http.DetectContentType(imgData)
 		w.Header().Set("Content-Type", contentType)
 		w.Header().Set("Content-Length", strconv.Itoa(len(imgData)))
-		w.Header().Set("Cache-Control", "public, max-age=86400") // Cache for 1 day
+		w.Header().Set("Cache-Control", "private, max-age=300")
 		_, _ = w.Write(imgData)
 		return
 	}
 
 	// Fallback to auto generation
-	h.serveGeneratedThumbnail(w, kifu)
+	h.serveGeneratedThumbnail(w, kifu, "private, max-age=300")
 }
 
 // GetPublicKifuThumbnail retrieves and returns thumbnail image for public kifu
@@ -1179,16 +1242,16 @@ func (h *KifuHandler) GetPublicKifuThumbnail(w http.ResponseWriter, r *http.Requ
 		contentType := http.DetectContentType(imgData)
 		w.Header().Set("Content-Type", contentType)
 		w.Header().Set("Content-Length", strconv.Itoa(len(imgData)))
-		w.Header().Set("Cache-Control", "public, max-age=86400") // Cache for 1 day
+		w.Header().Set("Cache-Control", "public, max-age=300")
 		_, _ = w.Write(imgData)
 		return
 	}
 
 	// Fallback to auto generation
-	h.serveGeneratedThumbnail(w, kifu)
+	h.serveGeneratedThumbnail(w, kifu, "public, max-age=300")
 }
 
-func (h *KifuHandler) serveGeneratedThumbnail(w http.ResponseWriter, kifu *model.Kifu) {
+func (h *KifuHandler) serveGeneratedThumbnail(w http.ResponseWriter, kifu *model.Kifu, cacheControl string) {
 	rootNode, err := sgf.Parse(kifu.SgfData)
 	if err != nil {
 		respondWithError(w, http.StatusInternalServerError, "Failed to parse SGF: "+err.Error())
@@ -1209,7 +1272,7 @@ func (h *KifuHandler) serveGeneratedThumbnail(w http.ResponseWriter, kifu *model
 
 	w.Header().Set("Content-Type", "image/webp")
 	w.Header().Set("Content-Length", strconv.Itoa(len(webpData)))
-	w.Header().Set("Cache-Control", "public, max-age=86400") // Cache for 1 day
+	w.Header().Set("Cache-Control", cacheControl)
 	_, _ = w.Write(webpData)
 }
 
@@ -1281,6 +1344,14 @@ func (h *KifuHandler) SitemapHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	scheme, host := resolveSchemeAndHost(r)
+	if settings, err := h.siteSettingRepo.FindAll(); err == nil {
+		if ext := strings.TrimSpace(settings["external_url"]); ext != "" {
+			if parsed, err := url.Parse(ext); err == nil && (parsed.Scheme == "http" || parsed.Scheme == "https") && parsed.Host != "" {
+				scheme = parsed.Scheme
+				host = parsed.Host
+			}
+		}
+	}
 	xmlBytes, err := BuildSitemapXML(scheme, host, entries)
 	if err != nil {
 		respondWithError(w, http.StatusInternalServerError, "Failed to marshal sitemap")
@@ -1288,6 +1359,6 @@ func (h *KifuHandler) SitemapHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.Header().Set("Content-Type", "application/xml; charset=utf-8")
-	w.Header().Set("Cache-Control", "public, max-age=3600")
+	w.Header().Set("Cache-Control", "public, max-age=300")
 	_, _ = w.Write(xmlBytes)
 }

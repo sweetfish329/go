@@ -4,6 +4,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"time"
 
 	"github.com/sweetfish329/go/kifu/backend/internal/db"
 	"github.com/sweetfish329/go/kifu/backend/internal/handler"
@@ -25,6 +26,10 @@ func main() {
 
 	if os.Getenv("JWT_SECRET") == "" {
 		log.Fatalf("JWT_SECRET environment variable must be set")
+	}
+
+	if os.Getenv("ENCRYPTION_KEY") == "" {
+		log.Fatalf("ENCRYPTION_KEY environment variable must be set")
 	}
 
 	if os.Getenv("ALLOWED_ORIGIN") == "" {
@@ -73,8 +78,17 @@ func main() {
 	handlerWithCORS := enableCORS(mux)
 	handlerWithCSRF := handler.CSRFMiddleware(handlerWithCORS)
 
+	srv := &http.Server{
+		Addr:              ":" + port,
+		Handler:           handlerWithCSRF,
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      60 * time.Second,
+		IdleTimeout:       120 * time.Second,
+	}
+
 	log.Printf("Server listening on port %s", port)
-	if err := http.ListenAndServe(":"+port, handlerWithCSRF); err != nil {
+	if err := srv.ListenAndServe(); err != nil {
 		log.Fatalf("Server failed to start: %v", err)
 	}
 }

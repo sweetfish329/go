@@ -6,20 +6,23 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
+	"github.com/google/uuid"
 )
 
 const (
 	AccessTokenTTL  = 15 * time.Minute
 	RefreshTokenTTL = 30 * 24 * time.Hour
-	AdminTokenTTL   = 12 * time.Hour
+	AdminTokenTTL   = 1 * time.Hour
 
 	sessionCookieName = "session_token"
 	refreshCookieName = "refresh_token"
@@ -32,7 +35,11 @@ const UserIDKey contextKey = "userID"
 const UsernameKey contextKey = "username"
 const IsAdminKey contextKey = "isAdmin"
 
-var jwtSecret []byte
+var (
+	jwtSecret          []byte
+	adminRevokeMu      sync.RWMutex
+	revokedAdminTokens = make(map[string]time.Time)
+)
 
 func init() {
 	secret := os.Getenv("JWT_SECRET")
@@ -42,10 +49,66 @@ func init() {
 	jwtSecret = []byte(secret)
 }
 
+func currentAdminCredHash() string {
+	user := os.Getenv("ADMIN_USERNAME")
+	pass := os.Getenv("ADMIN_PASSWORD")
+	if user == "" || pass == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(user + "\x00" + pass))
+	return hex.EncodeToString(sum[:])
+}
+
+func revokeAdminToken(claims *Claims) {
+	if claims == nil || !claims.IsAdmin || claims.ID == "" {
+		return
+	}
+	exp := time.Now().Add(AdminTokenTTL)
+	if claims.ExpiresAt != nil {
+		exp = claims.ExpiresAt.Time
+	}
+	adminRevokeMu.Lock()
+	defer adminRevokeMu.Unlock()
+	now := time.Now()
+	for id, e := range revokedAdminTokens {
+		if now.After(e) {
+			delete(revokedAdminTokens, id)
+		}
+	}
+	revokedAdminTokens[claims.ID] = exp
+}
+
+func isAdminTokenValid(claims *Claims) bool {
+	if claims == nil || !claims.IsAdmin {
+		return true
+	}
+	if claims.ID != "" {
+		adminRevokeMu.RLock()
+		_, revoked := revokedAdminTokens[claims.ID]
+		adminRevokeMu.RUnlock()
+		if revoked {
+			return false
+		}
+	}
+	if claims.AdminCredHash != "" {
+		expected := currentAdminCredHash()
+		if expected == "" || claims.AdminCredHash != expected {
+			return false
+		}
+	}
+	return true
+}
+
+func decodeJSONLimited(w http.ResponseWriter, r *http.Request, dst interface{}, maxBytes int64) error {
+	r.Body = http.MaxBytesReader(w, r.Body, maxBytes)
+	return json.NewDecoder(r.Body).Decode(dst)
+}
+
 type Claims struct {
-	UserID   string `json:"user_id"`
-	Username string `json:"username"`
-	IsAdmin  bool   `json:"is_admin,omitempty"`
+	UserID        string `json:"user_id"`
+	Username      string `json:"username"`
+	IsAdmin       bool   `json:"is_admin,omitempty"`
+	AdminCredHash string `json:"ach,omitempty"`
 	jwt.RegisteredClaims
 }
 
@@ -65,11 +128,17 @@ func GenerateToken(userID string, username string) (string, error) {
 
 func GenerateAdminToken(userID string, username string) (string, error) {
 	expirationTime := time.Now().Add(AdminTokenTTL)
+	jti := ""
+	if id, err := uuid.NewV7(); err == nil {
+		jti = id.String()
+	}
 	claims := &Claims{
-		UserID:   userID,
-		Username: username,
-		IsAdmin:  true,
+		UserID:        userID,
+		Username:      username,
+		IsAdmin:       true,
+		AdminCredHash: currentAdminCredHash(),
 		RegisteredClaims: jwt.RegisteredClaims{
+			ID:        jti,
 			ExpiresAt: jwt.NewNumericDate(expirationTime),
 		},
 	}
@@ -223,7 +292,7 @@ func AuthMiddleware(next http.Handler) http.Handler {
 		}
 
 		claims, err := ValidateToken(tokenStr)
-		if err != nil {
+		if err != nil || !isAdminTokenValid(claims) {
 			respondWithError(w, http.StatusUnauthorized, "Invalid or expired token")
 			return
 		}
@@ -245,7 +314,7 @@ func OptionalAuthMiddleware(next http.Handler) http.Handler {
 		}
 
 		claims, err := ValidateToken(tokenStr)
-		if err == nil {
+		if err == nil && isAdminTokenValid(claims) {
 			ctx := context.WithValue(r.Context(), UserIDKey, claims.UserID)
 			ctx = context.WithValue(ctx, UsernameKey, claims.Username)
 			ctx = context.WithValue(ctx, IsAdminKey, claims.IsAdmin)
@@ -267,7 +336,7 @@ func AdminMiddleware(next http.Handler) http.Handler {
 		}
 
 		claims, err := ValidateToken(tokenStr)
-		if err != nil {
+		if err != nil || !isAdminTokenValid(claims) {
 			respondWithError(w, http.StatusUnauthorized, "Invalid or expired token")
 			return
 		}
