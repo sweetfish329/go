@@ -1,5 +1,11 @@
 import { describe, it, expect } from "bun:test";
-import { parseBoardCoords, coordsToBoard, parseVariation, parseAIAnalysis } from "./aiAnalysis";
+import {
+  parseBoardCoords,
+  coordsToBoard,
+  parseVariation,
+  parseAIAnalysis,
+  splitHumanAndAIComments,
+} from "./aiAnalysis";
 
 describe("aiAnalysis", () => {
   describe("parseBoardCoords", () => {
@@ -91,6 +97,92 @@ describe("aiAnalysis", () => {
     it("returns null for non-AI comment", () => {
       expect(parseAIAnalysis("ただの対局コメントです")).toBeNull();
       expect(parseAIAnalysis("")).toBeNull();
+    });
+
+    it("parses merged backend block with multiple candidates and PVs", () => {
+      const comment = `人間のコメント
+
+---AI分析 (自宅PC KataGo / 200v)---
+勝率：黒 52.4%
+目差：黒+0.5
+推定損失目数：0.3
+最善手はR16 (黒+0.8)
+第一感では2位 (21.00%)
+予想手順：BR16 D16 Q4
+候補手：
+1. R16 (勝率53.1% / 黒+0.8 / 損失0.0 / 120v) PV: BR16 D16 Q4
+2. Q16 (勝率52.4% / 黒+0.5 / 損失0.3 / 80v) PV: BQ16 D4
+---/AI分析---`;
+
+      const result = parseAIAnalysis(comment, 19);
+      expect(result).not.toBeNull();
+      expect(result?.engineLabel).toBe("自宅PC KataGo");
+      expect(result?.visits).toBe(200);
+      expect(result?.winrate).toBeCloseTo(52.4, 1);
+      expect(result?.scoreLead).toBeCloseTo(0.5, 1);
+      expect(result?.loss).toBeCloseTo(0.3, 1);
+      expect(result?.candidates).toHaveLength(2);
+      expect(result?.candidates?.[0].move).toBe("R16");
+      expect(result?.candidates?.[0].variation).toHaveLength(3);
+      expect(result?.candidates?.[1].move).toBe("Q16");
+      expect(result?.candidates?.[1].visits).toBe(80);
+    });
+
+    it("parses next-move candidate block for final position", () => {
+      const comment = `---AI次の一手 (KataGo / 100v)---
+勝率：白 55.0%
+目差：白+1.5
+次の一手候補：
+1. D4 (勝率45.0% / 白+1.5 / 損失0.0 / 60v) PV: WD4 Q4
+---/AI次の一手---`;
+
+      const result = parseAIAnalysis(comment, 19);
+      expect(result).not.toBeNull();
+      expect(result?.nextCandidates).toHaveLength(1);
+      expect(result?.nextCandidates?.[0].move).toBe("D4");
+      expect(result?.nextCandidates?.[0].variation?.[0].color).toBe(2);
+    });
+
+    it("parses parenthesized engine labels, black-winrate prefix, and candidates after PASS", () => {
+      const comment = `人間メモ: ここは厚い
+
+---AI分析 (自宅PC KataGo (高速) / 200v)---
+勝率：黒 52.4%
+目差：黒+0.5
+推定損失目数：0.3
+候補手：
+1. R16 (黒勝率53.1% / 黒+0.8 / 損失0.0 / 120v) PV: BR16 D16
+2. PASS (黒勝率50.0% / 黒+0.0 / 損失0.8 / 40v)
+3. Q16 (黒勝率52.0% / 黒+0.4 / 損失0.4 / 40v) PV: BQ16 D4
+---/AI分析---`;
+
+      const result = parseAIAnalysis(comment, 19);
+      expect(result).not.toBeNull();
+      expect(result?.engineLabel).toBe("自宅PC KataGo (高速)");
+      expect(result?.visits).toBe(200);
+      expect(result?.candidates).toHaveLength(2);
+      expect(result?.candidates?.[0].move).toBe("R16");
+      expect(result?.candidates?.[1].move).toBe("Q16");
+
+      const split = splitHumanAndAIComments(comment);
+      expect(split.humanText).toBe("人間メモ: ここは厚い");
+      expect(split.aiBlocks).toHaveLength(1);
+      expect(split.aiBlocks[0]).toContain("PV: BR16 D16");
+    });
+
+    it("marks only rank 1 candidate as isBest even when loss is 0 for multiple moves", () => {
+      const comment = `---AI次の一手 (KataGUI)---
+勝率：黒 50.0%
+目差：黒+0.0
+次の一手候補：
+1. Q16 (黒勝率50.0% / 黒+0.0 / 損失0.0 / 0v)
+2. D16 (黒勝率50.0% / 黒+0.0 / 損失0.0 / 0v)
+---/AI次の一手---`;
+
+      const result = parseAIAnalysis(comment, 19);
+      expect(result?.nextCandidates).toHaveLength(2);
+      expect(result?.nextCandidates?.[0].isBest).toBe(true);
+      expect(result?.nextCandidates?.[1].isBest).toBe(false);
     });
   });
 });

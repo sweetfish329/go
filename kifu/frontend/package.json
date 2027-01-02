@@ -27,6 +27,7 @@
   "dependencies": {
     "@sabaki/deadstones": "^2.2.1",
     "@sabaki/go-board": "^1.5.0",
+    "@sabaki/gtp": "^3.3.0",
     "@sabaki/immutable-gametree": "^1.10.0",
     "@sabaki/influence": "^1.3.0",
     "@sabaki/sgf": "^3.6.0",

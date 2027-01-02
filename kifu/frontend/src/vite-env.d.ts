@@ -155,11 +155,7 @@ declare module "@wasm-kifu/web/js/ml-corner-detector.js" {
   }
 
   export class MLCornerDetector {
-    constructor(options?: {
-      modelPath?: string;
-      inputSize?: number;
-      confidenceThreshold?: number;
-    });
+    constructor(options?: { modelPath?: string; inputSize?: number; confidenceThreshold?: number });
     load(modelPath?: string | null): Promise<boolean>;
     detect(imageSource: any, fallbackWasmKifu?: any): Promise<MLCornerDetectionResult>;
   }
@@ -294,4 +290,24 @@ declare module "@sabaki/immutable-gametree" {
     get(id: any): NodeObject | null;
     mutate(mutator: (draft: Draft) => void): GameTree;
   }
+}
+
+declare module "@sabaki/gtp/src/Command" {
+  export interface GtpCommand {
+    id?: number | null;
+    name: string;
+    args?: string[];
+  }
+  export function fromString(input: string): { id: number | null; name: string; args: string[] };
+  export function toString(command: GtpCommand): string;
+}
+
+declare module "@sabaki/gtp/src/Response" {
+  export interface GtpResponse {
+    id?: number | null;
+    content: string;
+    error?: boolean;
+  }
+  export function fromString(input: string): { id: number | null; content: string; error: boolean };
+  export function toString(response: GtpResponse): string;
 }

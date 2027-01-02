@@ -50,12 +50,15 @@ func main() {
 	oauthRepo := repository.NewOAuthRepository(database)
 	siteSettingRepo := repository.NewSiteSettingRepository(database)
 	refreshTokenRepo := repository.NewRefreshTokenRepository(database)
+	engineProfileRepo := repository.NewEngineProfileRepository(database)
 
 	// Initialize handlers
 	kifuHandler := handler.NewKifuHandler(kifuRepo, siteSettingRepo)
 	reviewHandler := handler.NewReviewHandler(reviewRepo, kifuRepo)
 	authHandler := handler.NewAuthHandler(userRepo, oauthRepo, siteSettingRepo, refreshTokenRepo)
 	adminHandler := handler.NewAdminHandler(oauthRepo, siteSettingRepo)
+	engineHandler := handler.NewEngineHandler(engineProfileRepo)
+	analysisHandler := handler.NewAnalysisHandler(kifuRepo)
 
 	// Routing setup
 	mux := http.NewServeMux()
@@ -63,6 +66,8 @@ func main() {
 	reviewHandler.RegisterRoutes(mux)
 	authHandler.RegisterRoutes(mux)
 	adminHandler.RegisterRoutes(mux)
+	engineHandler.RegisterRoutes(mux)
+	analysisHandler.RegisterRoutes(mux)
 
 	// Serve static files and assets, but intercept GET "/" exactly to inject OGP tags
 	fs := http.FileServer(http.Dir("./dist"))

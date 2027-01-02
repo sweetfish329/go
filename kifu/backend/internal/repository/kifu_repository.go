@@ -264,6 +264,20 @@ func (r *KifuRepository) Delete(id string) error {
 	return nil
 }
 
+func (r *KifuRepository) UpdateSgfData(id string, sgfData string) error {
+	compressedSgf, err := sgfcompress.Compress(sgfData)
+	if err != nil {
+		return fmt.Errorf("failed to compress SGF data: %w", err)
+	}
+
+	query := `UPDATE kifus SET sgf_data = $1, updated_at = CURRENT_TIMESTAMP WHERE id = $2`
+	_, err = r.db.Exec(query, compressedSgf, id)
+	if err != nil {
+		return fmt.Errorf("failed to update kifu SGF data: %w", err)
+	}
+	return nil
+}
+
 func (r *KifuRepository) UpdateMetadata(kifu *model.Kifu) error {
 	compressedSgf, err := sgfcompress.Compress(kifu.SgfData)
 	if err != nil {

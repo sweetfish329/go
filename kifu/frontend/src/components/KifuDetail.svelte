@@ -3,26 +3,57 @@
   import Board from './Board.svelte';
   import ShareDialog from './ShareDialog.svelte';
   import GameInfoEditModal from './GameInfoEditModal.svelte';
+  import EngineSettingsModal from './EngineSettingsModal.svelte';
   import { SgfPlayer, stringifySgf } from '../lib/sgfPlayer';
   import type { SgfNode } from '../lib/sgfPlayer';
   import { auth } from '../lib/auth.svelte';
-  import { coordsToBoard } from '../lib/aiAnalysis';
+  import { coordsToBoard, splitHumanAndAIComments } from '../lib/aiAnalysis';
   import { sgfToCoords, getInfluenceMap, getDeadStones } from '../lib/goEngine';
+  import {
+    analyzePositions,
+    buildEngineGameInput,
+    buildInMemoryAIAnalysis,
+    buildMergePayloads,
+    buildNextMovePayload,
+    positionCandidatesToAI,
+    type EnginePositionResult,
+    type EngineProfile,
+    type MoveAnalysisPayload
+  } from '../lib/engineClient';
 
   let {
     kifuId = "",
     shareToken = "",
     userId = "",
+    engineProfilesVersion = 0,
     onBack = () => {}
   } = $props<{
     kifuId?: string;
     shareToken?: string;
     userId?: string;
+    engineProfilesVersion?: number;
     onBack?: () => void;
   }>();
 
   let showShareDialog = $state(false);
   let showEditMetadataModal = $state(false);
+  let showEngineSettingsModal = $state(false);
+
+  // User AI engine profiles & analysis runner state
+  let engineProfiles = $state.raw<EngineProfile[]>([]);
+  let selectedEngineId = $state("");
+  let analysisVisitsOverride = $state<number>(200);
+  let isAnalyzing = $state(false);
+  let analysisProgress = $state({ done: 0, total: 0, label: "" });
+  let analysisError = $state<string | null>(null);
+  let analysisAbortController = $state<AbortController | null>(null);
+  let showFullAnalysisOptions = $state(false);
+  let fullRangeStart = $state(1);
+  let fullRangeEnd = $state(0);
+  let fullRangeStep = $state(1);
+  let skipAnalyzedMoves = $state(true);
+  // Session-only analysis candidates for variation branch positions (not persisted to main-line SGF)
+  let variationAnalysisCandidates = new Map<string, any[]>();
 
   interface KifuDetailData {
     id: string;
@@ -56,6 +87,7 @@
     reviewId?: string;
     reviewerName?: string;
     isFromVariationRoot?: boolean;
+    isAI?: boolean;
   }
 
   interface BranchItem {
@@ -207,7 +239,10 @@
       }
 
       if (!kifu) throw new Error("Kifu data is null");
-      boardSize = kifu.handicap > 0 || kifu.sgf_data.includes("SZ[19]") ? 19 : 19;
+      const szMatch = kifu.sgf_data.match(/SZ\[(\d+)\]/);
+      const parsedSz = szMatch ? parseInt(szMatch[1], 10) : 19;
+      boardSize = parsedSz >= 1 && parsedSz <= 19 ? parsedSz : 19;
+      variationAnalysisCandidates.clear();
       
       if (reviewRes.ok) {
         reviewList = await reviewRes.json();
@@ -222,8 +257,13 @@
       // Extract AI Analysis data
       extractAiData();
       hasAiAnalysis = aiData.length > 0;
+      fullRangeStart = 1;
+      fullRangeEnd = Math.max(1, player.history.length - 1);
 
       updatePlayerState();
+      if (auth.isLoggedIn && kifu.uploaded_by === auth.userId) {
+        loadEngineProfiles();
+      }
     } catch (err: any) {
       error = err.message;
     } finally {
@@ -367,24 +407,52 @@
         }
       }
 
-      // 1. Add current node's comments
+      // 1. Add current node's comments (separating AI blocks from human comments)
+      const pushParsedComments = (
+        rawComment: string,
+        isFromVariationRoot: boolean,
+      ) => {
+        const { humanText, aiBlocks } = splitHumanAndAIComments(rawComment);
+        if (humanText) {
+          const firstLineEnd = humanText.indexOf("\n");
+          const firstLine = firstLineEnd === -1 ? humanText : humanText.slice(0, firstLineEnd);
+          const colonIndex = firstLine.indexOf(":");
+          let author = "コメント";
+          let text = humanText;
+          if (colonIndex !== -1 && colonIndex < 40 && !firstLine.slice(0, colonIndex).includes("http")) {
+            author = firstLine.substring(0, colonIndex).trim() || "コメント";
+            text = humanText.substring(colonIndex + 1).trim();
+          }
+          const exists = comments.some(c => !c.isAI && c.text === text && c.author === author);
+          if (!exists) {
+            comments.push({
+              author,
+              text,
+              reviewId: associatedReviewId,
+              reviewerName: associatedReviewer,
+              isFromVariationRoot,
+              isAI: false
+            });
+          }
+        }
+        if (!isFromVariationRoot) {
+          for (const block of aiBlocks) {
+            const exists = comments.some(c => c.isAI && c.text === block);
+            if (!exists) {
+              comments.push({
+                author: "AI分析",
+                text: block,
+                isFromVariationRoot: false,
+                isAI: true
+              });
+            }
+          }
+        }
+      };
+
       if (currentNode.properties["C"]) {
         for (const rawComment of currentNode.properties["C"]) {
-          const colonIndex = rawComment.indexOf(":");
-          let author = "コメント";
-          let text = rawComment;
-          if (colonIndex !== -1) {
-            author = rawComment.substring(0, colonIndex).trim();
-            text = rawComment.substring(colonIndex + 1).trim();
-          }
-          
-          comments.push({
-            author: author,
-            text: text,
-            reviewId: associatedReviewId,
-            reviewerName: associatedReviewer,
-            isFromVariationRoot: false
-          });
+          pushParsedComments(rawComment, false);
         }
       }
 
@@ -393,37 +461,42 @@
       if (isViewingVariation && variationRootNode && variationRootNode !== currentNode) {
         if (variationRootNode.properties["C"]) {
           for (const rawComment of variationRootNode.properties["C"]) {
-            const colonIndex = rawComment.indexOf(":");
-            let author = "コメント";
-            let text = rawComment;
-            if (colonIndex !== -1) {
-              author = rawComment.substring(0, colonIndex).trim();
-              text = rawComment.substring(colonIndex + 1).trim();
-            }
-            
-            // Avoid duplicate text
-            const exists = comments.some(c => c.text === text && c.author === author);
-            if (!exists) {
-              comments.push({
-                author: author,
-                text: text,
-                reviewId: associatedReviewId,
-                reviewerName: associatedReviewer,
-                isFromVariationRoot: true
-              });
-            }
+            pushParsedComments(rawComment, true);
           }
         }
       }
     }
 
-    // Determine current turn color for review mode placing stones
-    // Default: alternate based on move number
-    currentTurn = currentIndex % 2 === 0 ? 1 : 2; // Black on even index (0 is handicap/root, 1 is Black first move if no handicap)
-    // Adjust if handicap exists
-    if (kifu && kifu.handicap > 0) {
-      currentTurn = currentIndex % 2 === 0 ? 2 : 1; // White on even index (0 is AB, 1 is White first move)
+    // Determine current turn color from actual move history (handles handicap & passes accurately)
+    let resolvedTurn: number | null = null;
+    let cursor: SgfNode | null = currentNode;
+    while (cursor) {
+      if (cursor.properties.B) {
+        resolvedTurn = 2; // Black just played -> White next
+        break;
+      }
+      if (cursor.properties.W) {
+        resolvedTurn = 1; // White just played -> Black next
+        break;
+      }
+      cursor = cursor.parent;
     }
+    if (resolvedTurn === null) {
+      const rootNode = player.root;
+      if (rootNode?.properties.PL?.[0]?.toUpperCase() === "W") {
+        resolvedTurn = 2;
+      } else if (rootNode?.properties.PL?.[0]?.toUpperCase() === "B") {
+        resolvedTurn = 1;
+      } else if (
+        (kifu && kifu.handicap > 0) ||
+        (rootNode?.properties.AB?.length && !rootNode?.properties.AW?.length)
+      ) {
+        resolvedTurn = 2;
+      } else {
+        resolvedTurn = 1;
+      }
+    }
+    currentTurn = resolvedTurn;
 
     // Get alternative branches (siblings)
     // Filter out primary path nodes (only show actual variation review branches)
@@ -452,48 +525,79 @@
     // AI Candidates calculation
     let cands: any[] = [];
     if (showAiAnalysis && player) {
-      const nextEntry = player.history[currentIndex + 1];
-      const nextNode = nextEntry?.node;
-      if (nextNode && nextNode.aiAnalysis) {
-        const ai = nextNode.aiAnalysis;
-        
-        // 1. Best Move
-        if (ai.bestMoveCoords) {
-          cands.push({
-            x: ai.bestMoveCoords.x,
-            y: ai.bestMoveCoords.y,
-            scoreLead: ai.scoreLead + (ai.loss || 0),
-            loss: 0,
-            winrate: ai.winrate,
-            isBest: true,
-            coords: ai.bestMove,
-            rank: 1,
-            variation: ai.variation
-          });
-        }
-        
-        // 2. Played Move
-        let playedMoveCoords: any = null;
-        if (nextNode.properties.B) {
-          playedMoveCoords = sgfToCoords(nextNode.properties.B[0]);
-        } else if (nextNode.properties.W) {
-          playedMoveCoords = sgfToCoords(nextNode.properties.W[0]);
-        }
-        
-        if (playedMoveCoords && !playedMoveCoords.pass && playedMoveCoords.x !== undefined && playedMoveCoords.y !== undefined) {
-          const isAlreadyBest = cands.some(c => c.x === playedMoveCoords.x && c.y === playedMoveCoords.y);
-          if (!isAlreadyBest) {
-            cands.push({
-              x: playedMoveCoords.x,
-              y: playedMoveCoords.y,
-              scoreLead: ai.scoreLead,
-              loss: ai.loss || 0,
-              winrate: ai.winrate,
-              isBest: false,
-              coords: coordsToBoard(playedMoveCoords.x, playedMoveCoords.y),
-              rank: ai.rank || 2
-            });
+      const varKey = getVariationPositionKey(currentNode);
+      const varCands = isViewingVariation && varKey ? variationAnalysisCandidates.get(varKey) : undefined;
+      if (varCands && varCands.length > 0) {
+        cands = varCands;
+      } else {
+        const nextEntry = player.history[currentIndex + 1];
+        const nextNode = nextEntry?.node;
+        if (nextNode && nextNode.aiAnalysis) {
+          const ai = nextNode.aiAnalysis;
+          if (ai.candidates && ai.candidates.length > 0) {
+            cands = ai.candidates.map((c) => ({
+              x: c.x,
+              y: c.y,
+              scoreLead: c.scoreLead,
+              loss: c.loss,
+              winrate: c.winrate,
+              isBest: c.isBest,
+              coords: c.move,
+              rank: c.rank,
+              visits: c.visits,
+              variation: c.variation
+            }));
+          } else {
+            // Legacy fallback: Best move + Played move
+            if (ai.bestMoveCoords) {
+              cands.push({
+                x: ai.bestMoveCoords.x,
+                y: ai.bestMoveCoords.y,
+                scoreLead: ai.scoreLead + (ai.loss || 0),
+                loss: 0,
+                winrate: ai.winrate,
+                isBest: true,
+                coords: ai.bestMove,
+                rank: 1,
+                variation: ai.variation
+              });
+            }
+            let playedMoveCoords: any = null;
+            if (nextNode.properties.B) {
+              playedMoveCoords = sgfToCoords(nextNode.properties.B[0], boardSize);
+            } else if (nextNode.properties.W) {
+              playedMoveCoords = sgfToCoords(nextNode.properties.W[0], boardSize);
+            }
+            if (playedMoveCoords && !playedMoveCoords.pass && playedMoveCoords.x !== undefined && playedMoveCoords.y !== undefined) {
+              const isAlreadyBest = cands.some(c => c.x === playedMoveCoords.x && c.y === playedMoveCoords.y);
+              if (!isAlreadyBest) {
+                cands.push({
+                  x: playedMoveCoords.x,
+                  y: playedMoveCoords.y,
+                  scoreLead: ai.scoreLead,
+                  loss: ai.loss || 0,
+                  winrate: ai.winrate,
+                  isBest: false,
+                  coords: coordsToBoard(playedMoveCoords.x, playedMoveCoords.y, boardSize),
+                  rank: ai.rank || 2
+                });
+              }
+            }
           }
+        } else if (currentNode && currentNode.aiAnalysis?.nextCandidates?.length) {
+          // Final-position next-move candidates stored on current node
+          cands = currentNode.aiAnalysis.nextCandidates.map((c) => ({
+            x: c.x,
+            y: c.y,
+            scoreLead: c.scoreLead,
+            loss: c.loss,
+            winrate: c.winrate,
+            isBest: c.isBest,
+            coords: c.move,
+            rank: c.rank,
+            visits: c.visits,
+            variation: c.variation
+          }));
         }
       }
     }
@@ -520,15 +624,27 @@
     });
   }
 
+  function getMainLineNodes(): SgfNode[] {
+    const nodes: SgfNode[] = [];
+    let cur: SgfNode | null = player?.root ?? null;
+    while (cur) {
+      nodes.push(cur);
+      const next = cur.children.find((c) => !(c as any).is_variation) ?? null;
+      cur = next;
+    }
+    return nodes;
+  }
+
   function extractAiData() {
     if (!player) return;
     const data: typeof aiData = [];
-    player.history.forEach((entry, idx) => {
-      if (idx > 0 && entry.node && entry.node.aiAnalysis) {
+    const mainLine = getMainLineNodes();
+    mainLine.forEach((node, idx) => {
+      if (idx > 0 && node.aiAnalysis) {
         data.push({
           moveNumber: idx,
-          winrate: entry.node.aiAnalysis.winrate,
-          scoreLead: entry.node.aiAnalysis.scoreLead
+          winrate: node.aiAnalysis.winrate,
+          scoreLead: node.aiAnalysis.scoreLead
         });
       }
     });
@@ -562,28 +678,429 @@
     const nextNode = nextEntry?.node;
     let playedMoveCoords: any = null;
     if (nextNode) {
-      if (nextNode.properties.B) playedMoveCoords = sgfToCoords(nextNode.properties.B[0]);
-      else if (nextNode.properties.W) playedMoveCoords = sgfToCoords(nextNode.properties.W[0]);
+      if (nextNode.properties.B) playedMoveCoords = sgfToCoords(nextNode.properties.B[0], boardSize);
+      else if (nextNode.properties.W) playedMoveCoords = sgfToCoords(nextNode.properties.W[0], boardSize);
     }
 
     if (playedMoveCoords && playedMoveCoords.x === cand.x && playedMoveCoords.y === cand.y) {
       stepForward();
     } else {
-      // Create variation branch for the candidate
-      // Get the color of current turn (alternate B/W)
-      const turn = currentIndex % 2 === 0 ? 1 : 2;
-      const res = player.addMove(cand.x, cand.y, turn);
-      if (res.success) {
+      // Expand full PV sequence (when available) as temporary AI variation branch
+      const pvSteps: { x: number; y: number; color: number }[] =
+        cand.variation && cand.variation.length > 0
+          ? cand.variation
+          : [{ x: cand.x, y: cand.y, color: currentTurn }];
+
+      let firstIdx = -1;
+      for (let i = 0; i < pvSteps.length; i++) {
+        const step = pvSteps[i];
+        const res = player.addMove(step.x, step.y, step.color);
+        if (!res.success) break;
         if (res.isNew && res.node) {
           markAsVariation(res.node, "AI分析");
         }
-        updatePlayerState();
-        
-        const M = getM();
-        if (M) {
-          M.toast({ html: 'AIの候補手変化図に入りました', classes: 'blue darken-2' });
+        if (i === 0) {
+          firstIdx = player.currentIndex;
         }
       }
+      if (firstIdx !== -1 && pvSteps.length > 1) {
+        player.goTo(firstIdx);
+      }
+      updatePlayerState();
+      
+      const M = getM();
+      if (M) {
+        M.toast({
+          html: pvSteps.length > 1
+            ? `AI変化図（${pvSteps.length}手）を展開しました。1手ずつ進められます`
+            : 'AIの候補手変化図に入りました',
+          classes: 'blue darken-2'
+        });
+      }
+    }
+  }
+
+  function getVariationPositionKey(node: SgfNode | null): string {
+    if (!node) return "";
+    const parts: string[] = [];
+    let cur: SgfNode | null = node;
+    while (cur) {
+      if (cur.properties.B) parts.push(`B:${cur.properties.B[0]}`);
+      else if (cur.properties.W) parts.push(`W:${cur.properties.W[0]}`);
+      else parts.push("R");
+      cur = cur.parent;
+    }
+    return parts.reverse().join(">");
+  }
+
+  async function loadEngineProfiles(updatedList?: EngineProfile[]) {
+    try {
+      const list: EngineProfile[] = updatedList
+        ? updatedList
+        : await auth.fetchWithAuth('/api/engine-profiles').then(async (r) => (r.ok ? r.json() : []));
+      engineProfiles = Array.isArray(list) ? list : [];
+      if (engineProfiles.length > 0) {
+        const stillExists = engineProfiles.find((p) => p.id === selectedEngineId);
+        const chosen = stillExists || engineProfiles.find((p) => p.is_default) || engineProfiles[0];
+        selectedEngineId = chosen.id;
+        analysisVisitsOverride = chosen.default_visits || 200;
+      } else {
+        selectedEngineId = "";
+      }
+    } catch (err) {
+      console.error("Failed to load engine profiles:", err);
+    }
+  }
+
+  function handleEngineProfileChange(newId: string) {
+    selectedEngineId = newId;
+    const prof = engineProfiles.find((p) => p.id === newId);
+    if (prof) {
+      analysisVisitsOverride = prof.default_visits || 200;
+    }
+  }
+
+  async function mergeAnalysisToBackend(engineLabel: string, items: MoveAnalysisPayload[]) {
+    if (!kifu || items.length === 0) return;
+    const res = await auth.fetchWithAuth(`/api/kifus/${kifu.id}/analysis/merge`, {
+      method: 'POST',
+      body: JSON.stringify({
+        engine_label: engineLabel,
+        items
+      })
+    });
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      throw new Error(data.error || '分析結果の保存に失敗しました');
+    }
+  }
+
+  function applyPayloadsInMemory(engineLabel: string, payloads: MoveAnalysisPayload[]) {
+    if (!player) return;
+    const mainLine = getMainLineNodes();
+    for (const p of payloads) {
+      const node = mainLine[p.move_number];
+      if (!node) continue;
+      node.aiAnalysis = buildInMemoryAIAnalysis(p, engineLabel, boardSize, node.aiAnalysis);
+    }
+    extractAiData();
+    hasAiAnalysis =
+      aiData.length > 0 ||
+      mainLine.some((n) => !!n.aiAnalysis?.nextCandidates?.length);
+    showAiAnalysis = true;
+    updatePlayerState();
+  }
+
+  function cancelAnalysis() {
+    if (analysisAbortController) {
+      analysisAbortController.abort();
+      analysisAbortController = null;
+    }
+  }
+
+  // Keep KifuDetail engine dropdown synchronized when App header modal updates profiles
+  let lastSeenProfilesVersion = 0;
+  $effect(() => {
+    const v = engineProfilesVersion;
+    if (v > lastSeenProfilesVersion) {
+      lastSeenProfilesVersion = v;
+      if (kifu && isOwner) {
+        loadEngineProfiles();
+      }
+    }
+  });
+
+  function rebuildPlayerPreservingAI() {
+    if (!kifu) return;
+    const savedAIByIndex = new Map<number, any>();
+    if (player) {
+      getMainLineNodes().forEach((node, idx) => {
+        savedAIByIndex.set(idx, node.aiAnalysis ?? null);
+      });
+    }
+    player = new SgfPlayer(kifu.sgf_data, boardSize);
+    mergeReviewsIntoPlayer();
+    const newMainLine = getMainLineNodes();
+    newMainLine.forEach((node, idx) => {
+      if (savedAIByIndex.has(idx)) {
+        const saved = savedAIByIndex.get(idx);
+        node.aiAnalysis = saved;
+        if (saved === null && node.properties["C"]) {
+          const cleaned = node.properties["C"]
+            .map((c) => splitHumanAndAIComments(c).humanText)
+            .filter((t) => t.length > 0);
+          if (cleaned.length > 0) {
+            node.properties["C"] = cleaned;
+          } else {
+            delete node.properties["C"];
+          }
+        }
+      }
+    });
+    extractAiData();
+    hasAiAnalysis =
+      aiData.length > 0 ||
+      newMainLine.some((node) => !!node.aiAnalysis?.nextCandidates?.length);
+    updatePlayerState();
+  }
+
+  async function handleAnalyzeCurrentPosition() {
+    if (!player || !kifu || isAnalyzing) return;
+    const profile = engineProfiles.find((p) => p.id === selectedEngineId);
+    if (!profile) {
+      showEngineSettingsModal = true;
+      return;
+    }
+
+    isAnalyzing = true;
+    analysisError = null;
+    const controller = new AbortController();
+    analysisAbortController = controller;
+    const visits = Math.max(1, Number(analysisVisitsOverride) || profile.default_visits || 200);
+
+    try {
+      const historyNodes = player.history.slice(0, currentIndex + 1).map((h) => h.node);
+      const input = buildEngineGameInput(historyNodes, boardSize, kifu.komi ?? 6.5);
+
+      if (isViewingVariation) {
+        const varTurn = input.turnByNodeIndex?.[currentIndex] ?? input.moves.length;
+        analysisProgress = { done: 0, total: 1, label: "変化図局面を分析中..." };
+        const results = await analyzePositions(profile, input, [varTurn], {
+          visits,
+          maxCandidates: profile.max_candidates || 5,
+          signal: controller.signal,
+          onResult: (_, done, total) => {
+            analysisProgress = { done, total, label: "変化図局面を分析中..." };
+          }
+        });
+        if (results.length > 0) {
+          const curNode = player.history[currentIndex]?.node || null;
+          const varKey = getVariationPositionKey(curNode);
+          const aiCands = positionCandidatesToAI(results[0], boardSize).map((c) => ({
+            x: c.x,
+            y: c.y,
+            scoreLead: c.scoreLead,
+            loss: c.loss,
+            winrate: c.winrate,
+            isBest: c.isBest,
+            coords: c.move,
+            rank: c.rank,
+            visits: c.visits,
+            variation: c.variation
+          }));
+          if (varKey) {
+            variationAnalysisCandidates.set(varKey, aiCands);
+          }
+          showAiAnalysis = true;
+          updatePlayerState();
+          getM()?.toast({ html: `変化図の候補手を ${aiCands.length} 件取得しました`, classes: 'blue darken-2' });
+        }
+        return;
+      }
+
+      // Main-line single position analysis
+      const hasNextMove = currentIndex < maxIndex;
+      const fullHistoryNodes = player.history.map((h) => h.node);
+      const fullInput = buildEngineGameInput(fullHistoryNodes, boardSize, kifu.komi ?? 6.5);
+      const curTurn = fullInput.turnByNodeIndex?.[currentIndex] ?? currentIndex;
+      const nextTurn = hasNextMove ? (fullInput.turnByNodeIndex?.[currentIndex + 1] ?? currentIndex + 1) : curTurn;
+      const targetTurns = hasNextMove && nextTurn !== curTurn ? [curTurn, nextTurn] : [curTurn];
+
+      analysisProgress = { done: 0, total: targetTurns.length, label: `${currentIndex}手目を分析中...` };
+      const resultsMap = new Map<number, EnginePositionResult>();
+      await analyzePositions(profile, fullInput, targetTurns, {
+        visits,
+        maxCandidates: profile.max_candidates || 5,
+        signal: controller.signal,
+        onResult: (res, done, total) => {
+          resultsMap.set(res.turnNumber, res);
+          analysisProgress = { done, total, label: `${currentIndex}手目を分析中...` };
+        }
+      });
+
+      const payloads: MoveAnalysisPayload[] = [];
+      if (hasNextMove && nextTurn !== curTurn) {
+        payloads.push(...buildMergePayloads(fullInput, resultsMap, [currentIndex + 1]));
+      } else {
+        const res = resultsMap.get(curTurn);
+        if (res) payloads.push(buildNextMovePayload(currentIndex, res));
+      }
+
+      if (payloads.length > 0) {
+        await mergeAnalysisToBackend(profile.name, payloads);
+        applyPayloadsInMemory(profile.name, payloads);
+        getM()?.toast({
+          html: hasNextMove && nextTurn !== curTurn
+            ? `${currentIndex}手目の候補手（第${currentIndex + 1}手向け）をマージ保存しました`
+            : `${currentIndex}手目の次の一手候補をマージ保存しました`,
+          classes: 'green darken-1'
+        });
+      }
+    } catch (err: any) {
+      if (err?.name === 'AbortError') {
+        getM()?.toast({ html: '分析を中断しました', classes: 'grey darken-1' });
+      } else {
+        analysisError = err?.message || '分析に失敗しました';
+      }
+    } finally {
+      isAnalyzing = false;
+      analysisAbortController = null;
+    }
+  }
+
+  async function handleAnalyzeFullGame() {
+    if (!player || !kifu || isAnalyzing) return;
+    if (isViewingVariation) {
+      analysisError = "全局分析は本線上で実行してください（「本線に戻る」から戻れます）。";
+      return;
+    }
+    const profile = engineProfiles.find((p) => p.id === selectedEngineId);
+    if (!profile) {
+      showEngineSettingsModal = true;
+      return;
+    }
+
+    const totalMoves = maxIndex;
+    if (totalMoves <= 0) return;
+
+    const startMove = Math.max(1, Math.min(totalMoves, Number(fullRangeStart) || 1));
+    const endMove = Math.max(startMove, Math.min(totalMoves, Number(fullRangeEnd) || totalMoves));
+    const step = Math.max(1, Number(fullRangeStep) || 1);
+
+    const fullHistoryNodes = player.history.map((h) => h.node);
+    const fullInput = buildEngineGameInput(fullHistoryNodes, boardSize, kifu.komi ?? 6.5);
+    const turnByIdx = fullInput.turnByNodeIndex;
+
+    const targetMoves: number[] = [];
+    for (let m = startMove; m <= endMove; m += step) {
+      if (skipAnalyzedMoves && player.history[m]?.node?.aiAnalysis) continue;
+      if (turnByIdx && turnByIdx[m] === turnByIdx[m - 1]) continue;
+      targetMoves.push(m);
+    }
+    if (targetMoves.length === 0) {
+      getM()?.toast({ html: '分析対象の手がありません（すべて分析済み）', classes: 'grey darken-1' });
+      return;
+    }
+
+    const turnSet = new Set<number>();
+    for (const m of targetMoves) {
+      const beforeTurn = turnByIdx ? turnByIdx[m - 1] : m - 1;
+      const afterTurn = turnByIdx ? turnByIdx[m] : m;
+      if (beforeTurn !== undefined) turnSet.add(beforeTurn);
+      if (afterTurn !== undefined) turnSet.add(afterTurn);
+    }
+    const turns = [...turnSet].sort((a, b) => a - b);
+
+    isAnalyzing = true;
+    analysisError = null;
+    const controller = new AbortController();
+    analysisAbortController = controller;
+    const visits = Math.max(1, Number(analysisVisitsOverride) || profile.default_visits || 200);
+
+    const resultsMap = new Map<number, EnginePositionResult>();
+    const flushedMoves = new Set<number>();
+    const inFlightMoves = new Set<number>();
+    let pendingFlushCount = 0;
+    let flushChain: Promise<void> = Promise.resolve();
+    const flushState: { error: Error | null } = { error: null };
+
+    const flushReadyMoves = async () => {
+      const ready: number[] = [];
+      for (const m of targetMoves) {
+        if (flushedMoves.has(m) || inFlightMoves.has(m)) continue;
+        const beforeTurn = turnByIdx ? turnByIdx[m - 1] : m - 1;
+        const afterTurn = turnByIdx ? turnByIdx[m] : m;
+        if (beforeTurn !== undefined && afterTurn !== undefined && resultsMap.has(beforeTurn) && resultsMap.has(afterTurn)) {
+          ready.push(m);
+        }
+      }
+      if (ready.length === 0) return;
+      for (const m of ready) inFlightMoves.add(m);
+      try {
+        const payloads = buildMergePayloads(fullInput, resultsMap, ready);
+        if (payloads.length > 0) {
+          await mergeAnalysisToBackend(profile.name, payloads);
+          applyPayloadsInMemory(profile.name, payloads);
+          for (const m of ready) flushedMoves.add(m);
+        }
+      } catch (err: any) {
+        flushState.error = err instanceof Error ? err : new Error(String(err));
+        throw flushState.error;
+      } finally {
+        for (const m of ready) inFlightMoves.delete(m);
+      }
+    };
+
+    const enqueueFlush = () => {
+      flushChain = flushChain.then(() => flushReadyMoves()).catch((e) => {
+        console.error("Batch merge flush failed:", e);
+      });
+    };
+
+    try {
+      analysisProgress = { done: 0, total: turns.length, label: `全局分析 (${startMove}〜${endMove}手)` };
+      await analyzePositions(profile, fullInput, turns, {
+        visits,
+        maxCandidates: profile.max_candidates || 5,
+        signal: controller.signal,
+        onResult: (res, done, total) => {
+          resultsMap.set(res.turnNumber, res);
+          analysisProgress = { done, total, label: `全局分析 (${done}/${total} 局面)` };
+          pendingFlushCount++;
+          if (pendingFlushCount >= 12) {
+            pendingFlushCount = 0;
+            enqueueFlush();
+          }
+        }
+      });
+
+      await flushChain;
+      await flushReadyMoves();
+      getM()?.toast({ html: `全局分析が完了し、${flushedMoves.size} 手分をマージ保存しました`, classes: 'green darken-1' });
+    } catch (err: any) {
+      await flushChain;
+      await flushReadyMoves().catch(() => {});
+      if (err?.name === 'AbortError') {
+        getM()?.toast({ html: `中断しました（${flushedMoves.size} 手分を保存済み）`, classes: 'grey darken-1' });
+      } else {
+        analysisError = err?.message || flushState.error?.message || '全局分析に失敗しました';
+      }
+    } finally {
+      isAnalyzing = false;
+      analysisAbortController = null;
+    }
+  }
+
+  async function handleDeleteAnalysis() {
+    if (!kifu || !player) return;
+    if (!confirm("この棋譜に保存されている AI 分析コメントを削除してもよろしいですか？（人間のコメントは保持されます）")) return;
+    try {
+      const res = await auth.fetchWithAuth(`/api/kifus/${kifu.id}/analysis`, { method: 'DELETE' });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        throw new Error(data.error || '分析コメントの削除に失敗しました');
+      }
+      const mainLine = getMainLineNodes();
+      for (const node of mainLine) {
+        node.aiAnalysis = null;
+        if (node.properties["C"]) {
+          const cleaned = node.properties["C"]
+            .map((c) => splitHumanAndAIComments(c).humanText)
+            .filter((t) => t.length > 0);
+          if (cleaned.length > 0) {
+            node.properties["C"] = cleaned;
+          } else {
+            delete node.properties["C"];
+          }
+        }
+      }
+      aiData = [];
+      aiCandidates = [];
+      hasAiAnalysis = false;
+      updatePlayerState();
+      getM()?.toast({ html: 'AI分析コメントを削除しました', classes: 'green darken-1' });
+    } catch (err: any) {
+      analysisError = err?.message || '削除に失敗しました';
     }
   }
 
@@ -722,7 +1239,7 @@
       return;
     }
     // Disable when modals are open
-    if (showShareDialog || showSettingsModal || showEditMetadataModal) return;
+    if (showShareDialog || showSettingsModal || showEditMetadataModal || showEngineSettingsModal) return;
 
     if (e.key === 'ArrowRight' || e.key === 'l' || e.key === 'L') {
       e.preventDefault();
@@ -892,12 +1409,8 @@
         reviewList = [...reviewList, savedReview];
       }
 
-      // Re-initialize player with original SGF and re-merge all reviews to ensure clean state
-      if (kifu) {
-        player = new SgfPlayer(kifu.sgf_data, boardSize);
-        mergeReviewsIntoPlayer();
-        updatePlayerState();
-      }
+      // Re-initialize player preserving current in-memory AI analysis state
+      rebuildPlayerPreservingAI();
 
       // Reset comment text
       reviewComment = "";
@@ -947,12 +1460,8 @@
     editingReviewId = null;
     reviewComment = "";
     
-    // Re-initialize player to reset unsaved scratch changes
-    if (kifu) {
-      player = new SgfPlayer(kifu.sgf_data, boardSize);
-      mergeReviewsIntoPlayer();
-      updatePlayerState();
-    }
+    // Re-initialize player to reset unsaved scratch changes while keeping AI analysis
+    rebuildPlayerPreservingAI();
 
     const M = getM();
     if (M) {
@@ -976,12 +1485,8 @@
       // Filter out from local list
       reviewList = reviewList.filter(r => r.id !== reviewId);
       
-      // Reload game tree
-      if (kifu) {
-        player = new SgfPlayer(kifu.sgf_data, boardSize);
-        mergeReviewsIntoPlayer();
-        updatePlayerState();
-      }
+      // Reload game tree while keeping AI analysis
+      rebuildPlayerPreservingAI();
 
       const M = getM();
       if (M) {
@@ -1030,9 +1535,10 @@
   }
 
 
-  // Clean up timers
+  // Clean up timers and active analysis streams
   onDestroy(() => {
     stopAutoplay();
+    cancelAnalysis();
   });
 
   onMount(() => {
@@ -1281,8 +1787,8 @@
       </div>
       {/if}
 
-      <!-- AI Analysis Chart & Switch -->
-      {#if hasAiAnalysis && aiData.length > 0}
+      <!-- AI Analysis Chart, Runner & Candidates -->
+      {#if isOwner || (hasAiAnalysis && aiData.length > 0) || aiCandidates.length > 0}
         <div class="em-vogue-editorial-section animate-fade-in" style="margin-top: 1.5rem; margin-bottom: 2rem; border-bottom: 1.5px solid var(--wc-border); padding: 24px 0 20px 0 !important; position: relative;">
           <!-- Slanted Collage Tag -->
           <span class="em-collage-tag-pastel" style="position: absolute; top: -14px; left: 0; z-index: 10; font-size: 0.72rem; box-shadow: 2px 2px 0 var(--wc-shadow-solid, var(--wc-text)); background: var(--wc-accent-warm) !important; color: var(--wc-text) !important;">
@@ -1290,6 +1796,136 @@
           </span>
           
           <div class="card-content" style="padding: 16px 0 0 0;">
+            {#if isOwner}
+              <div class="ai-runner-panel">
+                <div class="ai-runner-row">
+                  {#if engineProfiles.length > 0}
+                    <select
+                      class="ai-engine-select"
+                      value={selectedEngineId}
+                      onchange={(e) => handleEngineProfileChange((e.currentTarget as HTMLSelectElement).value)}
+                      disabled={isAnalyzing}
+                      aria-label="使用するAIエンジン"
+                    >
+                      {#each engineProfiles as prof (prof.id)}
+                        <option value={prof.id}>
+                          {prof.is_default ? '★ ' : ''}{prof.name}
+                        </option>
+                      {/each}
+                    </select>
+                    <input
+                      type="number"
+                      class="ai-visits-input"
+                      min="1"
+                      max="100000"
+                      bind:value={analysisVisitsOverride}
+                      disabled={isAnalyzing}
+                      title="探索数 (visits)"
+                      aria-label="探索数 (visits)"
+                    />
+                  {:else}
+                    <span class="ai-no-engine-msg">AIエンジン未登録</span>
+                  {/if}
+                  <button
+                    type="button"
+                    class="nm-btn-flat ai-settings-trigger"
+                    onclick={() => showEngineSettingsModal = true}
+                    title="AIエンジン設定"
+                    aria-label="AIエンジン設定を開く"
+                  >
+                    <i class="material-icons" style="font-size: 1rem;">settings</i>
+                  </button>
+                </div>
+
+                <div class="ai-runner-actions">
+                  <button
+                    type="button"
+                    class="ai-action-btn"
+                    onclick={handleAnalyzeCurrentPosition}
+                    disabled={isAnalyzing}
+                  >
+                    <i class="material-icons" style="font-size: 0.95rem;">search</i>
+                    {isViewingVariation ? '変化図を分析' : 'この局面を分析'}
+                  </button>
+                  <button
+                    type="button"
+                    class="ai-action-btn secondary"
+                    onclick={handleAnalyzeFullGame}
+                    disabled={isAnalyzing || isViewingVariation}
+                  >
+                    <i class="material-icons" style="font-size: 0.95rem;">auto_awesome</i>
+                    全局分析
+                  </button>
+                  <button
+                    type="button"
+                    class="ai-action-btn ghost"
+                    onclick={() => showFullAnalysisOptions = !showFullAnalysisOptions}
+                    title="全局分析の範囲設定"
+                    aria-label="全局分析の範囲設定"
+                  >
+                    <i class="material-icons" style="font-size: 0.95rem;">tune</i>
+                  </button>
+                  {#if hasAiAnalysis && !isAnalyzing}
+                    <button
+                      type="button"
+                      class="ai-action-btn danger"
+                      onclick={handleDeleteAnalysis}
+                      title="AI分析コメントを削除"
+                      aria-label="AI分析コメントを削除"
+                    >
+                      <i class="material-icons" style="font-size: 0.95rem;">delete_outline</i>
+                    </button>
+                  {/if}
+                </div>
+
+                {#if showFullAnalysisOptions}
+                  <div class="ai-range-box">
+                    <div class="ai-range-inputs">
+                      <label>
+                        開始
+                        <input type="number" min="1" max={maxIndex || 1} bind:value={fullRangeStart} />
+                      </label>
+                      <label>
+                        終了
+                        <input type="number" min="1" max={maxIndex || 1} bind:value={fullRangeEnd} />
+                      </label>
+                      <label>
+                        間隔
+                        <input type="number" min="1" max="50" bind:value={fullRangeStep} />
+                      </label>
+                    </div>
+                    <label class="ai-skip-check">
+                      <input type="checkbox" bind:checked={skipAnalyzedMoves} />
+                      <span>未分析の手のみ分析（中断後の再開に便利）</span>
+                    </label>
+                  </div>
+                {/if}
+
+                {#if isAnalyzing}
+                  <div class="ai-progress-box">
+                    <div class="ai-progress-info">
+                      <span>{analysisProgress.label}</span>
+                      <span>{analysisProgress.done} / {analysisProgress.total}</span>
+                    </div>
+                    <div class="ai-progress-track">
+                      <div
+                        class="ai-progress-fill"
+                        style="width: {analysisProgress.total > 0 ? Math.min(100, (analysisProgress.done / analysisProgress.total) * 100) : 0}%;"
+                      ></div>
+                    </div>
+                    <button type="button" class="ai-abort-btn" onclick={cancelAnalysis}>
+                      中断（完了分は保存済み）
+                    </button>
+                  </div>
+                {/if}
+
+                {#if analysisError}
+                  <div class="ai-error-msg" role="alert">{analysisError}</div>
+                {/if}
+              </div>
+            {/if}
+
+            {#if hasAiAnalysis && aiData.length > 0}
             <!-- Toggle Display Mode -->
             <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; flex-wrap: wrap; gap: 8px;">
               <div style="display: flex; gap: 6px;">
@@ -1369,13 +2005,20 @@
                   />
                 {/if}
 
-                <!-- Line -->
-                {#if graphPoints.length > 0}
+                <!-- Line (or single point marker when only 1 move is analyzed) -->
+                {#if graphPoints.length > 1}
                   <polyline 
                     points={graphPointsPath} 
                     fill="none" 
                     stroke="var(--wc-text)" 
                     stroke-width="1.8" 
+                  />
+                {:else if graphPoints.length === 1}
+                  <circle
+                    cx={graphPoints[0].x}
+                    cy={graphPoints[0].y}
+                    r="3.5"
+                    fill="var(--wc-text)"
                   />
                 {/if}
 
@@ -1431,15 +2074,19 @@
                 {/if}
               {:else}
                 {@const curD = aiData.find(d => d.moveNumber === currentIndex)}
+                {@const nextCandCount = aiCandidates.length}
                 <span style="font-weight: 700;">現在: {currentIndex}手目 ({currentIndex % 2 === 0 ? '○白' : '●黒'})</span>
                 {#if curD}
                   <span>勝率: <strong>{curD.winrate.toFixed(1)}%</strong></span>
                   <span>目数差: <strong>{curD.scoreLead > 0 ? `黒+${curD.scoreLead.toFixed(1)}` : `白+${Math.abs(curD.scoreLead).toFixed(1)}`}</strong>目</span>
+                {:else if nextCandCount > 0}
+                  <span>候補手: <strong>{nextCandCount}件</strong>（次手向け）</span>
                 {:else}
                   <span style="opacity: 0.5;">AI分析なし</span>
                 {/if}
               {/if}
             </div>
+            {/if}
             
             <!-- Candidates List Detail -->
             {#if aiCandidates && aiCandidates.length > 0}
@@ -1534,16 +2181,28 @@
             <div class="comments-list" style="max-height: 250px; overflow-y: auto; padding-right: 4px;">
               {#each comments as comment}
                 <div class="comment-item" style="border-bottom: 1.5px dashed var(--wc-border); padding: 14px 0; display: flex; justify-content: space-between; align-items: flex-start;">
-                  <div style="flex-grow: 1; text-align: left;">
-                    <span class="wc-tag" style="font-weight: 700; margin-bottom: 8px; padding: 2px 10px; font-size: 0.7rem; letter-spacing: 0.05em; border: 1px solid var(--wc-border-solid, var(--wc-text)); border-radius: 0; background: var(--wc-surface-alt); color: var(--wc-text);">
-                      {comment.author}
-                    </span>
-                    {#if comment.isFromVariationRoot}
-                      <span class="wc-tag animate-fade-in" style="margin-left: 6px; font-weight: 700; margin-bottom: 8px; padding: 2px 10px; font-size: 0.7rem; letter-spacing: 0.05em; border: 1.5px solid var(--wc-border-solid, var(--wc-text)); border-radius: 0; background: var(--wc-surface); color: var(--wc-accent); box-shadow: 1.5px 1.5px 0px var(--wc-shadow-solid, var(--wc-text)); display: inline-block;">
-                        変化図の開始コメント
+                  <div style="flex-grow: 1; text-align: left; min-width: 0;">
+                    {#if comment.isAI}
+                      <details class="ai-comment-details">
+                        <summary class="ai-comment-summary">
+                          <span class="wc-tag" style="font-weight: 700; padding: 2px 10px; font-size: 0.7rem; letter-spacing: 0.05em; border: 1px solid var(--wc-border-solid, var(--wc-text)); border-radius: 0; background: var(--wc-surface-alt); color: var(--wc-accent);">
+                            AI分析ログ
+                          </span>
+                          <span style="font-size: 0.74rem; color: var(--wc-text-muted); margin-left: 6px;">クリックして展開</span>
+                        </summary>
+                        <pre class="ai-comment-pre">{comment.text}</pre>
+                      </details>
+                    {:else}
+                      <span class="wc-tag" style="font-weight: 700; margin-bottom: 8px; padding: 2px 10px; font-size: 0.7rem; letter-spacing: 0.05em; border: 1px solid var(--wc-border-solid, var(--wc-text)); border-radius: 0; background: var(--wc-surface-alt); color: var(--wc-text);">
+                        {comment.author}
                       </span>
+                      {#if comment.isFromVariationRoot}
+                        <span class="wc-tag animate-fade-in" style="margin-left: 6px; font-weight: 700; margin-bottom: 8px; padding: 2px 10px; font-size: 0.7rem; letter-spacing: 0.05em; border: 1.5px solid var(--wc-border-solid, var(--wc-text)); border-radius: 0; background: var(--wc-surface); color: var(--wc-accent); box-shadow: 1.5px 1.5px 0px var(--wc-shadow-solid, var(--wc-text)); display: inline-block;">
+                          変化図の開始コメント
+                        </span>
+                      {/if}
+                      <p style="margin: 0; padding-left: 2px; font-size: 0.92rem; white-space: pre-wrap; color: var(--wc-text); line-height: 1.6; font-family: 'DM Sans', 'Noto Sans JP', sans-serif;">{comment.text}</p>
                     {/if}
-                    <p style="margin: 0; padding-left: 2px; font-size: 0.92rem; white-space: pre-wrap; color: var(--wc-text); line-height: 1.6; font-family: 'DM Sans', 'Noto Sans JP', sans-serif;">{comment.text}</p>
                   </div>
                   {#if comment.reviewId && !isPublic && (isOwner || auth.username === comment.reviewerName)}
                     <div style="display: flex; gap: 6px; margin-left: 12px;">
@@ -1659,11 +2318,21 @@
           player = new SgfPlayer(updatedKifu.sgf_data, boardSize);
           mergeReviewsIntoPlayer();
           extractAiData();
+          hasAiAnalysis =
+            aiData.length > 0 ||
+            getMainLineNodes().some((node) => !!node.aiAnalysis?.nextCandidates?.length);
           player.goTo(preservedIndex);
           updatePlayerState();
         }
       }
     }}
+  />
+{/if}
+
+{#if showEngineSettingsModal}
+  <EngineSettingsModal
+    onClose={() => showEngineSettingsModal = false}
+    onUpdated={(profiles) => loadEngineProfiles(profiles)}
   />
 {/if}
 
@@ -1759,6 +2428,216 @@
 
 
   <style>
+  .ai-runner-panel {
+    margin-bottom: 14px;
+    padding: 10px;
+    border: 1.5px solid var(--wc-border-solid, var(--wc-text));
+    background: var(--wc-surface-alt);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .ai-runner-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .ai-engine-select {
+    display: block;
+    flex: 1;
+    min-width: 0;
+    height: 32px;
+    padding: 0 8px;
+    margin: 0;
+    font-size: 0.78rem;
+    font-weight: 700;
+    border: 1.5px solid var(--wc-border-solid, var(--wc-text));
+    background: var(--wc-surface);
+    color: var(--wc-text);
+    border-radius: 0;
+  }
+  .ai-visits-input {
+    display: block;
+    width: 72px;
+    height: 32px;
+    padding: 0 6px;
+    margin: 0;
+    font-size: 0.78rem;
+    font-family: 'JetBrains Mono', monospace;
+    border: 1.5px solid var(--wc-border-solid, var(--wc-text));
+    background: var(--wc-surface);
+    color: var(--wc-text);
+    border-radius: 0;
+    box-sizing: border-box;
+  }
+  .ai-no-engine-msg {
+    flex: 1;
+    font-size: 0.78rem;
+    color: var(--wc-text-muted);
+    font-weight: 600;
+  }
+  .ai-settings-trigger {
+    width: 32px;
+    height: 32px;
+    min-width: 32px;
+    padding: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border: 1.5px solid var(--wc-border-solid, var(--wc-text)) !important;
+    background: var(--wc-surface) !important;
+    color: var(--wc-text);
+    border-radius: 0 !important;
+    cursor: pointer;
+  }
+  .ai-runner-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .ai-action-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 30px;
+    padding: 0 10px;
+    font-size: 0.76rem;
+    font-weight: 700;
+    border: 1.5px solid var(--wc-border-solid, var(--wc-text));
+    background: var(--wc-text);
+    color: var(--wc-surface);
+    cursor: pointer;
+    box-shadow: 2px 2px 0px var(--wc-shadow-solid, var(--wc-text));
+  }
+  .ai-action-btn.secondary {
+    background: var(--wc-surface);
+    color: var(--wc-text);
+  }
+  .ai-action-btn.ghost {
+    padding: 0 7px;
+    background: transparent;
+    color: var(--wc-text);
+    box-shadow: none;
+  }
+  .ai-action-btn.danger {
+    padding: 0 7px;
+    background: var(--wc-surface);
+    color: #e53935;
+    box-shadow: none;
+  }
+  .ai-action-btn:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+  .ai-range-box {
+    border-top: 1px dashed var(--wc-border);
+    padding-top: 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    font-size: 0.74rem;
+  }
+  .ai-range-inputs {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .ai-range-inputs label {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-weight: 600;
+    color: var(--wc-text);
+  }
+  .ai-range-inputs input {
+    width: 58px;
+    height: 26px;
+    margin: 0;
+    padding: 0 4px;
+    font-size: 0.74rem;
+    border: 1px solid var(--wc-border-solid, var(--wc-text));
+    background: var(--wc-surface);
+    color: var(--wc-text);
+    box-sizing: border-box;
+  }
+  .ai-skip-check {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    cursor: pointer;
+    color: var(--wc-text);
+  }
+  .ai-skip-check input[type="checkbox"] {
+    position: static;
+    opacity: 1;
+    pointer-events: auto;
+    width: 14px;
+    height: 14px;
+  }
+  .ai-progress-box {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .ai-progress-info {
+    display: flex;
+    justify-content: space-between;
+    font-size: 0.72rem;
+    font-family: 'JetBrains Mono', monospace;
+  }
+  .ai-progress-track {
+    height: 8px;
+    border: 1px solid var(--wc-border-solid, var(--wc-text));
+    background: var(--wc-surface);
+    overflow: hidden;
+  }
+  .ai-progress-fill {
+    height: 100%;
+    background: var(--wc-accent);
+    transition: width 0.2s ease;
+  }
+  .ai-abort-btn {
+    align-self: flex-end;
+    font-size: 0.72rem;
+    font-weight: 700;
+    padding: 2px 8px;
+    border: 1px solid var(--wc-border-solid, var(--wc-text));
+    background: var(--wc-surface);
+    color: var(--wc-text);
+    cursor: pointer;
+  }
+  .ai-error-msg {
+    font-size: 0.74rem;
+    color: #c62828;
+    background: rgba(229, 57, 53, 0.1);
+    padding: 6px 8px;
+    border: 1px solid #e53935;
+  }
+  .ai-comment-details {
+    width: 100%;
+  }
+  .ai-comment-summary {
+    cursor: pointer;
+    list-style: none;
+    display: inline-flex;
+    align-items: center;
+    user-select: none;
+  }
+  .ai-comment-summary::-webkit-details-marker {
+    display: none;
+  }
+  .ai-comment-pre {
+    margin: 8px 0 0 0;
+    padding: 8px 10px;
+    background: var(--wc-surface-alt);
+    border: 1px solid var(--wc-border);
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 0.74rem;
+    line-height: 1.5;
+    white-space: pre-wrap;
+    word-break: break-word;
+    color: var(--wc-text);
+  }
   .animate-fade-in {
     animation: fadeIn 0.25s ease-out;
   }

@@ -5,6 +5,7 @@
   import KifuDetail from './components/KifuDetail.svelte';
   import Auth from './components/Auth.svelte';
   import UsernameDialog from './components/UsernameDialog.svelte';
+  import EngineSettingsModal from './components/EngineSettingsModal.svelte';
   import KifuCreator from './components/KifuCreator.svelte';
   import AdminAuth from './components/AdminAuth.svelte';
   import AdminDashboard from './components/AdminDashboard.svelte';
@@ -15,6 +16,8 @@
   let selectedShareToken = $state("");
   let selectedUserId = $state("");
   let showUsernameDialog = $state(false);
+  let showEngineSettingsModal = $state(false);
+  let engineProfilesVersion = $state(0);
 
   // 共有URL経由アクセスかどうか（ヘッダーをミニマルにする判定）
   const isSharedView = $derived(
@@ -336,6 +339,10 @@
             <button type="button" onclick={() => showUsernameDialog = true} class="cursor-pointer nav-link" style="color: var(--wc-text); text-decoration: none; font-size: 0.72rem; font-weight: bold; letter-spacing: 0.05em; font-family: 'JetBrains Mono', sans-serif; background: var(--wc-surface-alt); border: 1px solid var(--wc-border-solid, var(--wc-text)); padding: 2px 10px; border-radius: 9999px; box-shadow: 2px 2px 0px var(--wc-shadow-solid, var(--wc-text)); height: auto !important; line-height: normal !important;" aria-label="ユーザー名を変更する">
               @{auth.username}
             </button>
+            <!-- AI Engine Settings -->
+            <button type="button" onclick={() => showEngineSettingsModal = true} class="cursor-pointer nav-link" style="color: var(--wc-text); text-decoration: none; font-size: 0.72rem; font-weight: bold; letter-spacing: 0.05em; font-family: 'JetBrains Mono', sans-serif; background: var(--wc-surface); border: 1px solid var(--wc-border-solid, var(--wc-text)); padding: 2px 8px; border-radius: 4px; box-shadow: 2px 2px 0px var(--wc-shadow-solid, var(--wc-text)); display: inline-flex; align-items: center; gap: 3px; height: auto !important; line-height: normal !important;" aria-label="AIエンジン設定を開く">
+              <i class="material-icons" aria-hidden="true" style="font-size: 0.85rem; color: var(--wc-accent);">memory</i>AI設定
+            </button>
             <!-- Logout Link -->
             <button type="button" onclick={handleLogout} class="cursor-pointer nav-link" style="color: var(--wc-text); text-decoration: underline; text-underline-offset: 3px; font-size: 0.72rem; letter-spacing: 0.05em; font-family: 'JetBrains Mono', sans-serif; background: transparent; border: none; padding: 0; cursor: pointer; display: inline-flex; align-items: center;">Logout</button>
           {/if}
@@ -366,7 +373,7 @@
     {:else if currentView === "create"}
       <KifuCreator onSaveSuccess={handleLoginSuccess} onCancel={handleBackToList} />
     {:else if currentView === "detail" && (selectedKifuId || selectedShareToken)}
-      <KifuDetail kifuId={selectedKifuId} shareToken={selectedShareToken} userId={selectedUserId} onBack={handleBackToList} />
+      <KifuDetail kifuId={selectedKifuId} shareToken={selectedShareToken} userId={selectedUserId} {engineProfilesVersion} onBack={handleBackToList} />
     {:else if currentView === "admin_auth"}
       <AdminAuth onLoginSuccess={() => currentView = "admin_dashboard"} />
     {:else if currentView === "admin_dashboard"}
@@ -381,6 +388,13 @@
     onSuccess={() => {
       showUsernameDialog = false;
     }} 
+  />
+{/if}
+
+{#if showEngineSettingsModal}
+  <EngineSettingsModal
+    onClose={() => showEngineSettingsModal = false}
+    onUpdated={() => engineProfilesVersion++}
   />
 {/if}
 

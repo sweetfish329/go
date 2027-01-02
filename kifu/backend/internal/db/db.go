@@ -174,6 +174,27 @@ func runMigrations(db *sql.DB) error {
 	CREATE INDEX IF NOT EXISTS idx_refresh_tokens_family_id ON refresh_tokens(family_id);
 	`
 
+	// Create user_engine_profiles table (stores per-user remote/local engine connection profiles)
+	engineProfilesTableQuery := `
+	CREATE TABLE IF NOT EXISTS user_engine_profiles (
+		id TEXT PRIMARY KEY,
+		user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+		name VARCHAR(100) NOT NULL,
+		engine_type VARCHAR(30) NOT NULL,
+		endpoint_url TEXT NOT NULL,
+		auth_token TEXT NOT NULL DEFAULT '',
+		default_visits INTEGER NOT NULL DEFAULT 200,
+		max_candidates INTEGER NOT NULL DEFAULT 5,
+		extra_config TEXT NOT NULL DEFAULT '{}',
+		is_default BOOLEAN NOT NULL DEFAULT FALSE,
+		created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+		updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+	);`
+
+	engineProfilesIndexQuery := `
+	CREATE INDEX IF NOT EXISTS idx_user_engine_profiles_user_id ON user_engine_profiles(user_id);
+	`
+
 	_, err := db.Exec(usersTableQuery)
 	if err != nil {
 		return fmt.Errorf("failed to create users table: %w", err)
@@ -217,6 +238,16 @@ func runMigrations(db *sql.DB) error {
 	_, err = db.Exec(refreshTokensIndexQuery)
 	if err != nil {
 		return fmt.Errorf("failed to create refresh_tokens indexes: %w", err)
+	}
+
+	_, err = db.Exec(engineProfilesTableQuery)
+	if err != nil {
+		return fmt.Errorf("failed to create user_engine_profiles table: %w", err)
+	}
+
+	_, err = db.Exec(engineProfilesIndexQuery)
+	if err != nil {
+		return fmt.Errorf("failed to create user_engine_profiles indexes: %w", err)
 	}
 
 	// Run migration to add user_id to reviews if it doesn't exist

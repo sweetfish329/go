@@ -169,19 +169,106 @@ export class SgfPlayer {
     this.initGame();
   }
 
-  // Update GameTree state and rebuild the SgfNode tree and node references
+  // Update GameTree state and rebuild the SgfNode tree while preserving runtime metadata and branching selection
   updateTree(newTree: GameTree, selectNodeId?: NodeId): void {
     const oldCurrentNode = this.getCurrentState()?.node;
     const oldCurrentId = oldCurrentNode ? oldCurrentNode.id : null;
 
+    // Preserve runtime metadata (aiAnalysis, variation flags, reviewer metadata) across node reconstruction
+    const preservedMeta = new Map<
+      NodeId,
+      {
+        aiAnalysis?: AIAnalysisMove | null;
+        is_variation?: boolean;
+        reviewer_name?: string;
+        review_id?: string;
+      }
+    >();
+    this.nodeMap.forEach((n, id) => {
+      const anyNode = n as any;
+      if (
+        n.aiAnalysis !== undefined ||
+        anyNode.is_variation !== undefined ||
+        anyNode.reviewer_name !== undefined ||
+        anyNode.review_id !== undefined
+      ) {
+        preservedMeta.set(id, {
+          aiAnalysis: n.aiAnalysis,
+          is_variation: anyNode.is_variation,
+          reviewer_name: anyNode.reviewer_name,
+          review_id: anyNode.review_id,
+        });
+      }
+    });
+
     this.tree = newTree;
     this.nodeMap.clear();
     this.root = convertSabakiNode(this.tree.root, null, this.nodeMap);
+
+    // Restore runtime metadata first; only run attachAIAnalysis if not already preserved
+    this.nodeMap.forEach((n, id) => {
+      const meta = preservedMeta.get(id);
+      if (!meta) return;
+      if (meta.aiAnalysis !== undefined) n.aiAnalysis = meta.aiAnalysis;
+      if (meta.is_variation !== undefined) (n as any).is_variation = meta.is_variation;
+      if (meta.reviewer_name !== undefined) (n as any).reviewer_name = meta.reviewer_name;
+      if (meta.review_id !== undefined) (n as any).review_id = meta.review_id;
+    });
     if (this.root) {
       this.attachAIAnalysis(this.root);
     }
 
-    // Update node references in history
+    const targetId = selectNodeId !== undefined ? selectNodeId : oldCurrentId;
+    const targetNode =
+      targetId !== null && targetId !== undefined ? this.nodeMap.get(targetId) : undefined;
+
+    if (targetNode && this.root) {
+      // Rebuild history along the exact path root -> targetNode so newly added variation branches are selected
+      const path: SgfNode[] = [];
+      let cur: SgfNode | null = targetNode;
+      while (cur) {
+        path.push(cur);
+        cur = cur.parent;
+      }
+      path.reverse();
+
+      const initialBoard = createBoard(this.boardSize);
+      const captives = { B: 0, W: 0 };
+      if (this.root.properties.AB) {
+        for (const coord of this.root.properties.AB) {
+          const { x, y, pass } = sgfToCoords(coord, this.boardSize);
+          if (!pass && x !== undefined && y !== undefined) initialBoard[y][x] = 1;
+        }
+      }
+      if (this.root.properties.AW) {
+        for (const coord of this.root.properties.AW) {
+          const { x, y, pass } = sgfToCoords(coord, this.boardSize);
+          if (!pass && x !== undefined && y !== undefined) initialBoard[y][x] = 2;
+        }
+      }
+
+      const rebuilt: HistoryEntry[] = [
+        { board: initialBoard, lastMove: null, captives, node: path[0] },
+      ];
+      let valid = true;
+      for (let i = 1; i < path.length; i++) {
+        const nextState = this.calculateNextState(rebuilt[rebuilt.length - 1], path[i]);
+        if (!nextState) {
+          valid = false;
+          break;
+        }
+        rebuilt.push(nextState);
+      }
+
+      if (valid) {
+        this.history = rebuilt;
+        this.currentIndex = rebuilt.length - 1;
+        this.calculateMainPath();
+        return;
+      }
+    }
+
+    // Fallback: update references in existing history
     for (const entry of this.history) {
       if (entry.node && entry.node.id !== undefined) {
         const newNode = this.nodeMap.get(entry.node.id);
@@ -190,22 +277,13 @@ export class SgfPlayer {
         }
       }
     }
-
     this.calculateMainPath();
-
-    // Reset current index to target or previous active node
-    const targetId = selectNodeId !== undefined ? selectNodeId : oldCurrentId;
-    if (targetId !== null) {
-      const idx = this.history.findIndex((h) => h.node && h.node.id === targetId);
-      if (idx !== -1) {
-        this.currentIndex = idx;
-      }
-    }
   }
 
   attachAIAnalysis(node: SgfNode): void {
-    if (node.properties.C && node.properties.C.length > 0) {
-      const ai = parseAIAnalysis(node.properties.C[0]);
+    if (node.aiAnalysis === undefined && node.properties.C && node.properties.C.length > 0) {
+      const combinedComment = node.properties.C.join("\n");
+      const ai = parseAIAnalysis(combinedComment, this.boardSize);
       if (ai) {
         node.aiAnalysis = ai;
       }
@@ -223,13 +301,13 @@ export class SgfPlayer {
     if (this.root) {
       if (this.root.properties.AB) {
         for (const coord of this.root.properties.AB) {
-          const { x, y, pass } = sgfToCoords(coord);
+          const { x, y, pass } = sgfToCoords(coord, this.boardSize);
           if (!pass && x !== undefined && y !== undefined) board[y][x] = 1;
         }
       }
       if (this.root.properties.AW) {
         for (const coord of this.root.properties.AW) {
-          const { x, y, pass } = sgfToCoords(coord);
+          const { x, y, pass } = sgfToCoords(coord, this.boardSize);
           if (!pass && x !== undefined && y !== undefined) board[y][x] = 2;
         }
       }
@@ -254,7 +332,12 @@ export class SgfPlayer {
     this.history = this.history.slice(0, this.currentIndex + 1);
 
     while (node && node.children.length > 0) {
-      const nextNode = node.children[0];
+      // On the main line, do not auto-promote variation nodes (e.g. AI variations appended to final move)
+      const isCurrentVariation = Boolean((node as any).is_variation);
+      const nextNode = isCurrentVariation
+        ? node.children[0]
+        : node.children.find((c) => !(c as any).is_variation);
+      if (!nextNode) break;
       const nextState = this.calculateNextState(current, nextNode);
       if (!nextState) break;
 
@@ -285,7 +368,7 @@ export class SgfPlayer {
       };
     }
 
-    const { x, y, pass } = sgfToCoords(coordStr);
+    const { x, y, pass } = sgfToCoords(coordStr, this.boardSize);
     if (pass) {
       return {
         board: currentState.board,

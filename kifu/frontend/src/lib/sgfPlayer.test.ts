@@ -68,5 +68,49 @@ describe("sgfPlayer", () => {
       expect(comment?.author).toBe("Sensei");
       expect(comment?.text).toBe("Center control is important");
     });
+
+    it("expands multi-move PV branch mid-game, preserves metadata, and keeps main line clean on initGame", () => {
+      const player = new SgfPlayer(sampleSgf);
+      player.goTo(1);
+      const move1Node = player.getCurrentState().node!;
+      const fakeAI = {
+        winrate: 55.0,
+        scoreLead: 1.0,
+        loss: 0.0,
+        isBest: true,
+        rawComment: "",
+      };
+      move1Node.aiAnalysis = fakeAI;
+
+      // Branch from move 1 (where main line already continues with W[dc])
+      const r1 = player.addMove(3, 15, 2); // D4
+      expect(r1.success).toBe(true);
+      expect(r1.isNew).toBe(true);
+      expect(player.currentIndex).toBe(2);
+      expect(player.getCurrentState().lastMove).toEqual({ x: 3, y: 15 });
+      (r1.node as any).is_variation = true;
+
+      // Second PV move must chain under r1, NOT become a sibling of r1
+      const r2 = player.addMove(15, 15, 1); // Q4
+      expect(r2.success).toBe(true);
+      expect(r2.isNew).toBe(true);
+      expect(player.currentIndex).toBe(3);
+      expect(player.getCurrentState().node?.parent?.id).toBe(r1.node?.id);
+      (r2.node as any).is_variation = true;
+
+      // In-memory aiAnalysis and variation flag must survive updateTree
+      expect(player.root?.children[0].aiAnalysis?.winrate).toBe(55.0);
+      expect((player.history[2].node as any).is_variation).toBe(true);
+
+      // Add AI variation at the final main-line move and confirm initGame does NOT promote it
+      player.initGame();
+      player.goTo(4);
+      const rv = player.addMove(9, 9, 1);
+      expect(rv.success).toBe(true);
+      (rv.node as any).is_variation = true;
+
+      player.initGame();
+      expect(player.history).toHaveLength(5); // Root + 4 original main-line moves only
+    });
   });
 });

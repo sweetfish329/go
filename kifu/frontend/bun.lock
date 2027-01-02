@@ -7,6 +7,7 @@
       "dependencies": {
         "@sabaki/deadstones": "^2.2.1",
         "@sabaki/go-board": "^1.5.0",
+        "@sabaki/gtp": "^3.3.0",
         "@sabaki/immutable-gametree": "^1.10.0",
         "@sabaki/influence": "^1.3.0",
         "@sabaki/sgf": "^3.6.0",
@@ -137,6 +138,8 @@
     "@sabaki/deadstones": ["@sabaki/deadstones@2.2.1", "", {}, "sha512-zb9Mlld+8q7eGKkyt4LdpS2J34Nu+g993UTdjd7ptYn4L3ohPfcnMjb/Wmcq/YbrC3H/Jop2FVUxMW+vzv//sg=="],
 
     "@sabaki/go-board": ["@sabaki/go-board@1.5.0", "", {}, "sha512-OlMeT64zhGH8hJ882MD2VeZ/kSVp6EGw2EuEqkuAueSO7hg3+6Ry2sqHd4N3X5Fl8oYabowSb54hC+/X9O6RcA=="],
+
+    "@sabaki/gtp": ["@sabaki/gtp@3.3.0", "", {}, "sha512-bR2U5fN3j9h/47DigsS/k22B/XGuF82Zl7KnT+FH2nl5ZT4ofoGJYAFSXst2De2Lbnr50H5xRuCGps4PnFso1g=="],
 
     "@sabaki/immutable-gametree": ["@sabaki/immutable-gametree@1.10.0", "", {}, "sha512-t5eG/vxzkRTorOGbtJc8kCa04NIM9X/O0R+y+5nib69ZQ77mMxA4EqfTk0CG2d+Dehif0EJ4nuI5TXsYpt56bg=="],
 
